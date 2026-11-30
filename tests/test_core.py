@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for dacore parsing/planning helpers (no network needed)."""
 import base64
+import io
 import json
 import os
 import sys
@@ -350,6 +351,43 @@ def main():
     assert rec["skipped_assets"] == ["https://w/f/u/neither.png"], rec["skipped_assets"]
     print("test_core: archive_url takes all three token routes; only a "
           "token-less asset is skipped, and it is reported")
+
+    # --- animated source via the single-maximal-crop-window route -----------
+    # An asset with no file.download token (ops-only) that happens to be
+    # animated must still go through download_fullres: the maximal-window
+    # crop branch detects n_frames > 1 and sets animation_preserved=True so
+    # the verbatim window bytes get written out instead of a re-encoded,
+    # single-frame PNG. A prior bug unconditionally cleared the local `data`
+    # variable at the end of the crop branch, so this path crashed with
+    # `TypeError: write() argument must be str, not None` the moment it ran.
+    from PIL import Image as _Image
+    gif_buf = io.BytesIO()
+    frame0 = _Image.new("RGB", (4, 4), (255, 0, 0))
+    frame1 = _Image.new("RGB", (4, 4), (0, 255, 0))
+    frame0.save(gif_buf, format="GIF", save_all=True, append_images=[frame1])
+    anim_bytes = gif_buf.getvalue()
+
+    def fake_http_anim(url, headers=None, **kw):
+        return anim_bytes, {"Content-Type": "image/gif"}
+
+    anim_meta = {"base_uri": "https://images-wixmp-x.wixmp.com/f/u/anim.gif",
+                "path": "/f/u/anim.gif", "ext": "gif", "pretty_name": "anim",
+                "width": 4, "height": 4, "ops_max_w": 4, "ops_max_h": 4,
+                "ops_token": "OPS", "download_token": None}
+    dacore.http_get = fake_http_anim
+    try:
+        with _tf.TemporaryDirectory() as td:
+            rep = dacore.download_fullres(anim_meta, td, log=lambda *_: None)
+            with open(rep["path"], "rb") as fh:
+                written = fh.read()
+    finally:
+        dacore.http_get = real_http
+    assert rep["animation_preserved"] is True, rep
+    assert rep["animation_frames"] == 2, rep
+    assert rep["route"] == "crop", rep
+    assert written == anim_bytes, "verbatim animated bytes were not preserved"
+    print("test_core: animated source via single-maximal-crop-window route "
+          "writes verbatim bytes instead of crashing on data=None")
 
     print("test_core: all assertions passed")
 

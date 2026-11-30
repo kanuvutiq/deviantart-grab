@@ -725,7 +725,13 @@ def download_fullres(meta, out_dir, tile_w=None, tile_h=None, verify=True,
                     if img is None:
                         img = Image.new(tile.mode, (W, H))
                     img.paste(tile, (x, y))
-        data = None
+        if not anim_preserved:
+            # Only the maximal-single-window branch above can set
+            # anim_preserved=True, and it needs its verbatim `data` bytes
+            # kept intact for the fh.write(data) below -- every other path
+            # here (tiled windows, or a static maximal window) re-derives
+            # the output from `img` instead, so `data` is safe to drop.
+            data = None
 
     os.makedirs(out_dir, exist_ok=True)
     if exact or anim_preserved:
