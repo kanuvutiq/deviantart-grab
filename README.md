@@ -6,10 +6,10 @@ intended to be submitted and run as a real warrior project.
 
 ## Why this matters
 
-DeviantArt's daily download quota (a handful of files a day, even for your
-own favourites) effectively ended full-resolution downloading for ordinary
-users years ago — including for personal backup of a private collection. The
-only known workaround — recovering native resolution via the WixMP
+DeviantArt limited accounts to 10 downloads **per week** earlier this year —
+including for personal backup of your own favourites — effectively ending
+full-resolution downloading for ordinary users. The only known workaround —
+recovering native resolution via the WixMP
 `/v1/crop/` window technique — was proposed as a **theoretical** comment on a
 GitHub issue ([gallery-dl#9217, comment 6396571273](https://github.com/mikf/gallery-dl/issues/9217#issuecomment-6396571273)),
 seen by almost no one, and never implemented by any actual tool before this
