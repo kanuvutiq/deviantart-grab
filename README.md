@@ -8,9 +8,17 @@ intentionally never touches `wixmp.com` asset URLs, so it archived DeviantArt's
 page **renditions**, not native-resolution images — ArchiveTeam's own wiki
 still lists DeviantArt's archiving status as "Not saved yet (Others)" for
 everything outside group galleries. This project derives the native file
-instead, via the WixMP `/v1/crop/` window technique
-([gallery-dl#9217, comment 6396571273](https://github.com/mikf/gallery-dl/issues/9217#issuecomment-6396571273)),
-without touching the quota-gated `file.download` service.
+instead, two ways, in order of preference: **(1)** when the page carries a
+`file.download` token (the uploader allowed downloading), one request
+returns the exact original bytes — this route *does* use `file.download`;
+**(2)** otherwise, when only an `image.operations` token is present, the
+WixMP `/v1/crop/` window technique
+([gallery-dl#9217, comment 6396571273](https://github.com/mikf/gallery-dl/issues/9217#issuecomment-6396571273))
+reconstructs an image at the **same resolution** as the original (measured:
+pixel-exact for truecolor PNG sources, visually/numerically close for
+palette PNG and JPEG — see `dacore.py`'s `download_fullres()` docstring for
+the fidelity table) without touching `file.download`, which that token
+doesn't authorize anyway.
 
 Companion repo: [deviantart-items](../../deviantart-items) — the item-discovery
 half (sitemap walking, item-name emission). This repo is the download/pipeline
