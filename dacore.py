@@ -763,6 +763,12 @@ def download_fullres(meta, out_dir, tile_w=None, tile_h=None, verify=True,
         # client-side fix exists -- this is cryptographically enforced in the
         # signed token. Surfaced so a reviewer isn't misled by "archived OK".
         "ops_blur": meta.get("ops_blur"),
+        # Always present, even when no cross-check ran (verify=False, the
+        # exact-bytes download route needing none, or a dead download token):
+        # `report["verify"]` used to only exist when the block below actually
+        # ran, which made any caller formatting `%(verify)s` -- da_fullres.py
+        # did exactly this -- raise KeyError on the common `--no-verify` path.
+        "verify": None,
     }
 
     if verify and meta.get("download_token") and not exact and not download_failed:
@@ -1203,19 +1209,74 @@ def extract_journal(html):
     return best
 
 
+def _about_module_data(state):
+    """The current profile page's "about" module's data, or None.
+
+    DA's profile page is a modular layout, not a flat object:
+    `layout.<page>.zones.*.installedModulesIds` lists module ids per zone,
+    and the content lives in `modules[id].moduleData`, keyed by
+    `modules[id].type`. Measured on a real 2022-12-28 `/about` page capture:
+    the "about" module's data has structured fields (`tagline`, `country`,
+    `website`, `specialty`, `gender`, ...) and the actual bio paragraph at
+    `textContent.excerpt` (plain text) / `textContent.html.markup` (Draft.js
+    blocks, `{"blocks":[...],"entityMap":{}}` -- NOT the TipTap shape
+    `decode_markup()` handles; `excerpt` is already plain text, so no
+    decoding is needed for the common case).
+    """
+    if not isinstance(state, dict):
+        return None
+    modules = state.get("modules") or {}
+    for layout in (state.get("layout") or {}).values():
+        if not isinstance(layout, dict):
+            continue
+        for zone in (layout.get("zones") or {}).values():
+            if not isinstance(zone, dict):
+                continue
+            for mid in zone.get("installedModulesIds") or []:
+                mod = modules.get(mid) or modules.get(str(mid))
+                if isinstance(mod, dict) and mod.get("type") == "about":
+                    return mod.get("moduleData")
+    return None
+
+
 def extract_profile(html):
-    """Profile bio + avatar from a user page (best effort)."""
-    node = _walk_first(initial_state(html) or {},
-                       ("profileText", "aboutText", "bioText"))
+    """Profile bio + avatar from a user page (best effort).
+
+    Checks the legacy flat `profileText`/`aboutText`/`bioText` fields first
+    (kept for whatever page shape they were written for); DA's current page
+    structure doesn't have any of those at all (measured: every real profile
+    page capture checked across several accounts returned none), so this
+    falls back to the "about" module's own data when they're absent -- see
+    `_about_module_data()`. Without this fallback, `extract_profile()`
+    silently returned None for every modern page, exactly the kind of
+    overclaimed-coverage bug `extract_journal()` had before its own fix.
+    """
+    state = initial_state(html) or {}
+    node = _walk_first(state, ("profileText", "aboutText", "bioText"))
     m = re.search(r'"username"\s*:\s*"([^"]+)"', html)
     avatar = re.search(r"https://a\.deviantart\.net/avatars[^\"\s\\]+", html)
-    if not node and not m:
+    bio = ((node or {}).get("profileText") or (node or {}).get("aboutText")
+          or (node or {}).get("bioText"))
+    username = (node or {}).get("username") or (m.group(1) if m else None)
+    about = None
+    if not bio:
+        about = _about_module_data(state)
+        if about:
+            username = username or about.get("username")
+            tc = about.get("textContent") or {}
+            bio = tc.get("excerpt") or decode_markup(
+                (tc.get("html") or {}).get("markup")
+                if isinstance(tc.get("html"), dict) else None) or None
+    if not node and not m and not about:
         return None
-    return {"username": (node or {}).get("username") or (m.group(1) if m else None),
-            "bio": (node or {}).get("profileText")
-                   or (node or {}).get("aboutText")
-                   or (node or {}).get("bioText"),
-            "avatar": avatar.group(0) if avatar else None}
+    return {"username": username, "bio": bio,
+            "avatar": avatar.group(0) if avatar else None,
+            # Structured "about" fields, when the module-based page supplied
+            # them: a user's own website is a real off-DeviantArt link
+            # worth the same treatment as one found in prose (see
+            # extract_outlinks()), not just metadata to discard.
+            "website": (about or {}).get("website") or None,
+            "tagline": (about or {}).get("tagline") or None}
 
 
 # --------------------------------------------------------------------------
@@ -1258,6 +1319,14 @@ def extract_outlinks(rec):
         # markup, decode it first so its `link` marks surface the same way;
         # decode_markup() already falls back to returning plain text as-is.
         texts.append(decode_markup(profile["bio"]) or profile["bio"])
+    if profile and profile.get("website"):
+        # A user's own linked website: a real off-DeviantArt link the same
+        # way one found in prose is, just carried as its own structured field
+        # (the "about" module) rather than embedded in text -- so, unlike the
+        # text sources above, it isn't necessarily already a bare "https://"
+        # URL the regex below would match (could be stored schemeless).
+        site = profile["website"]
+        texts.append(site if site.startswith("http") else "https://" + site)
 
     seen, out = set(), []
     for text in texts:

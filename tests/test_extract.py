@@ -86,6 +86,54 @@ def test_outlinks():
           "duplicates deduped, trailing punctuation stripped")
 
 
+def test_profile_module_based_page():
+    """extract_profile() on DA's CURRENT page structure.
+
+    The legacy `profileText`/`aboutText`/`bioText` fields this function
+    originally checked for don't exist anywhere in a real profile page
+    (measured: a 2022-12-28 capture of a real account's `/about` page, and
+    every other real profile page checked while investigating this, across
+    several different accounts). The actual bio lives in a modular layout:
+    `layout.<page>.zones.*.installedModulesIds` -> `modules[id]` where
+    `modules[id].type == "about"` -> `moduleData`, which carries structured
+    fields (country, tagline, website, ...) and the bio at
+    `textContent.excerpt`. Without the fix this covers, `extract_profile()`
+    silently returned None for every modern page -- the exact class of bug
+    `extract_journal()` had before its own fix (assumed-wrong field shape).
+    This fixture is the real shape measured, with the username/text changed.
+    """
+    state = {
+        "layout": {"about": {"zones": {"topRight": {
+            "installedModulesIds": [111, 222]}}}},
+        "modules": {
+            111: {"type": "userstats", "moduleData": {"irrelevant": True}},
+            222: {"type": "about", "moduleData": {
+                "username": "ExampleArtist",
+                "tagline": "Comm Closed",
+                "website": "example-portfolio.com",
+                "textContent": {
+                    "excerpt": "I like drawing ponies and other cute things.",
+                    "html": {"type": "draft",
+                            "markup": '{"blocks":[],"entityMap":{}}'},
+                },
+            }},
+        },
+    }
+    html = ('<html><script>window.__INITIAL_STATE__ = ' + json.dumps(state)
+           + ';</script><body>"username":"ExampleArtist"</body></html>')
+    prof = dacore.extract_profile(html)
+    assert prof["username"] == "ExampleArtist", prof
+    assert prof["bio"] == "I like drawing ponies and other cute things.", prof
+    assert prof["tagline"] == "Comm Closed", prof
+    assert prof["website"] == "example-portfolio.com", prof
+
+    outlinks = dacore.extract_outlinks({"profile": prof, "comments": [], "journal": None})
+    assert outlinks == ["https://example-portfolio.com"], outlinks
+    print("test_profile_module_based_page: bio recovered from the real "
+          "modular 'about' module structure; profile website surfaced as "
+          "an outlink")
+
+
 def test_sitemaps():
     tmp = tempfile.mkdtemp()
     child_a = os.path.join(tmp, "a.xml.gz")
@@ -374,6 +422,7 @@ def test_warcextract():
 def main():
     test_extraction()
     test_outlinks()
+    test_profile_module_based_page()
     test_tiptap_and_state_escaping()
     test_sitemaps()
     test_warc()

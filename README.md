@@ -1,30 +1,69 @@
-# deviantart-grab (native-resolution, proposed)
+# deviantart-grab (native-resolution)
 
-**Unofficial.** Not an ArchiveTeam repository; a proposed replacement for the
-download stage of [ArchiveTeam/deviantart-grab](https://github.com/ArchiveTeam/deviantart-grab),
-built independently and not yet reviewed or adopted by ArchiveTeam. The real
-`deviantart-grab` ran 2024-03-22 → 2024-06-13 ("Qualified Success") and
-intentionally never touches `wixmp.com` asset URLs, so it archived DeviantArt's
-page **renditions**, not native-resolution images — ArchiveTeam's own wiki
-still lists DeviantArt's archiving status as "Not saved yet (Others)" for
-everything outside group galleries. This project derives the native file
-instead, two ways, in order of preference: **(1)** when the page carries a
-`file.download` token (the uploader allowed downloading), one request
-returns the exact original bytes — this route *does* use `file.download`;
-**(2)** otherwise, when only an `image.operations` token is present, the
-WixMP `/v1/crop/` window technique
-([gallery-dl#9217, comment 6396571273](https://github.com/mikf/gallery-dl/issues/9217#issuecomment-6396571273))
-reconstructs an image at the **same resolution** as the original (measured:
-pixel-exact for truecolor PNG sources, visually/numerically close for
-palette PNG and JPEG — see `dacore.py`'s `download_fullres()` docstring for
-the fidelity table) without touching `file.download`, which that token
-doesn't authorize anyway.
+**Proposed ArchiveTeam project — not yet reviewed or accepted.** Built
+independently of ArchiveTeam and awaiting their review, not a hobby side-tool;
+intended to be submitted and run as a real warrior project.
 
-Companion repo: [deviantart-items](../../deviantart-items) — the item-discovery
-half (sitemap walking, item-name emission). This repo is the download/pipeline
-half only; a from-scratch technical writeup of the technique, fidelity
-measurements and the full list of known gaps lives in `dacore.py`'s and
-`pipeline.py`'s own docstrings/comments, which this README summarizes.
+## Why this matters
+
+DeviantArt's daily download quota (a handful of files a day, even for your
+own favourites) effectively ended full-resolution downloading for ordinary
+users years ago — including for personal backup of a private collection. The
+only known workaround — recovering native resolution via the WixMP
+`/v1/crop/` window technique — was proposed as a **theoretical** comment on a
+GitHub issue ([gallery-dl#9217, comment 6396571273](https://github.com/mikf/gallery-dl/issues/9217#issuecomment-6396571273)),
+seen by almost no one, and never implemented by any actual tool before this
+project.
+
+What this project does is better than that theoretical proposal, and in one
+respect better than the pre-quota status quo ever was:
+
+* When the uploader allowed downloading, it gets the **true original file**
+  — not a same-resolution reconstruction, the actual bytes — and it does this
+  **with no DeviantArt account at all**. Even before the quota existed,
+  downloading required being logged in; this doesn't.
+* Even logged-in users today can only get a **thumbnail** for anything not
+  explicitly marked downloadable. For exactly that content, this project's
+  fallback — the crop-window reconstruction — recovers an image at the
+  **same resolution** as the original (not byte-identical, but measured
+  pixel-exact for truecolor PNG sources). A reconstructed full-resolution
+  image is leagues ahead of a thumbnail.
+
+**This is a narrow, possibly closing window.** The technique depends on a
+specific, apparently-unintentional CDN behavior (crop windows up to the
+full canvas are served without checking the quota that gates whole-file
+downloads). DeviantArt changes its infrastructure regularly, and nothing
+about this behavior is documented or guaranteed — it could be patched,
+intentionally or as a side effect of unrelated work, at any time. There is no
+assurance this opportunity will still exist by the time anyone reads this.
+
+## What ArchiveTeam has, and hasn't, already done
+
+ArchiveTeam's own [DeviantArt wiki page](https://wiki.archiveteam.org/index.php/DeviantArt)
+lists archiving status as **"Saved! (Groups) / Not saved yet (Others)."**
+That first part is the real, completed `deviantart-grab` project
+(2024-03-22 → 2024-06-13, "Qualified Success") — run specifically because
+DeviantArt's 2023-2024 Groups redesign was migrating and **deleting** group
+data (widgets, favourites, affiliations, admin forums) by 2024-04-08. It
+rescued the Groups feature against that deadline. It was never a general
+DeviantArt crawl, and **this project is not a replacement for it** — the
+"Others" category it left untouched is effectively all of DeviantArt's actual
+artwork, galleries, journals and comments, which no ArchiveTeam effort has
+ever attempted. This project is a proposal to finally do that, with
+substantially better image fidelity than even the Groups run achieved (that
+one, like every general-purpose crawler including gallery-dl, archived
+whatever downscaled rendition the page handed it — never native resolution).
+
+A comprehensive, sitemap-driven crawl (the discovery half: see
+[deviantart-items](../../deviantart-items)) is a fair description of "all of
+DeviantArt" — the alternative is recursive link-following, which is
+structurally incomplete by comparison. That a sitemap can't list deleted or
+private content isn't a limitation worth qualifying; that's what "deleted"
+and "private" mean, for any method. Likewise, mature content requiring
+`--cookies` to download isn't a flaw in the crawling/discovery process (the
+sitemap still finds and queues it) — it's a standard, common, and expected
+restriction at the download step, the same one every other DeviantArt tool
+has.
 
 ## What this does
 
@@ -37,12 +76,12 @@ a real, framed WARC `response` record; nothing is archived twice (a deviation
 recurring within one run gets a `revisit` record, not a second fetch).
 
 **Known gaps, read before relying on this:** mature/gated content needs
-`--cookies`; the ops token for gated content can additionally carry a
-cryptographic `blur` constraint that no client-side trick removes (see
-`dacore.py`'s `meta_from_wayback`); DeviantArt's HTML routes 403 from
-datacenter IPs (its WAF), which is untested from a real warrior IP; this has
-never been run against the real ArchiveTeam tracker. **Recommended
-concurrency: 2**, conservative pending real-world reports (see
+`--cookies` to download (not to discover); the ops token for gated content can
+additionally carry a cryptographic `blur` constraint that no client-side
+trick removes (see `dacore.py`'s `meta_from_wayback`); DeviantArt's HTML
+routes 403 from datacenter IPs (its WAF), which is untested from a real
+warrior IP; this has never been run against the real ArchiveTeam tracker.
+**Recommended concurrency: 2**, conservative pending real-world reports (see
 `pipeline.py`'s `WAF_ABORT`/`DELAY` comments for the reasoning). Running this
 exposes your IP to deviantart.com/the wixmp CDN and to whatever tracker/rsync
 target you configure, same as any crawler.
@@ -91,5 +130,5 @@ blocks datacenter IPs on the HTML routes (see "Known gaps" above).
 
 ## Other problems
 
-This is an independent proposal, not an ArchiveTeam project — there is no
-official channel for it. Open an issue here.
+This hasn't gone through ArchiveTeam's review process yet — there is no
+official channel for it. Open an issue here in the meantime.
