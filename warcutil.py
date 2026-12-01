@@ -21,6 +21,12 @@ than writing WARC records by hand, and so does this file now. warcio owns:
     divergence from the spec's own worked examples)
   * revisit records via the standard identical-payload-digest profile
 
+Every record also carries `WARC-Warcinfo-ID`, pointing back at this file's one
+`warcinfo` record -- confirmed against a real wget-at WARC's `request` record,
+and the only way a record says which warcinfo describes it without relying on
+file order, which matters here specifically: a multi-item WARC can hold up to
+1000 deviations' worth of records sharing that one warcinfo.
+
 What warcio does NOT do -- no Python library does -- is write the
 ArchiveTeam/wget-at `.warc.zst` container: a ordinary WARC record stream,
 zstd-compressed one frame per record (for the same random-access reason
@@ -223,9 +229,13 @@ class WarcWriter:
         info = {
             "software": software,
             "format": "WARC File Format 1.0",
+            # The literal value real ArchiveTeam WARCs carry -- it's hardcoded
+            # into wget-at's own C source as its WARC/1.0 conformsTo constant,
+            # confirmed by inspecting a real wget-at warcinfo record -- not
+            # the (equally valid, but not what anything else out there writes)
+            # IIPC github URL used here before.
             "conformsTo":
-                "https://iipc.github.io/warc-specifications/specifications/"
-                "warc-format/warc-1.0/",
+                "http://bibnum.bnf.fr/WARC/WARC_ISO_28500_version1_latestdraft.pdf",
             # The 1994 robots exclusion rules ARE honoured here (robots.txt's
             # Crawl-delay and Disallow -- see README "Legal / etiquette"), so
             # this is not aspirational.
@@ -236,6 +246,12 @@ class WarcWriter:
         rec = self._builder.create_warcinfo_record(
             os.path.basename(path), info)
         self._builder.write_record(rec)
+        # Every other record below stamps WARC-Warcinfo-ID back to this one --
+        # the standard way a record says which warcinfo describes it, and the
+        # only way to do that at all in a multi-item WARC (up to 1000
+        # deviations sharing one warcinfo record here) without relying on file
+        # order. Confirmed against a real wget-at WARC's `request` record.
+        self._warcinfo_id = rec.rec_headers.get_header("WARC-Record-ID")
 
     def write_record(self, rtype, target, payload, ctype, http_head=None,
                      ip=None, request_line=None, request_headers=None):
@@ -255,7 +271,9 @@ class WarcWriter:
         ArchiveTeam/IIPC WARC follows, so a `response` record is never the
         only evidence of what was actually asked for.
         """
-        warc_headers = {"WARC-IP-Address": ip} if (ip and http_head) else {}
+        warc_headers = {"WARC-Warcinfo-ID": self._warcinfo_id}
+        if ip and http_head:
+            warc_headers["WARC-IP-Address"] = ip
         if http_head:
             raw = http_head + payload
             resp = self._builder.create_warc_record(
@@ -273,7 +291,8 @@ class WarcWriter:
                 "utf-8", "replace")
             req = self._builder.create_warc_record(
                 target, "request", payload=io.BytesIO(req_raw),
-                length=len(req_raw))
+                length=len(req_raw),
+                warc_headers_dict={"WARC-Warcinfo-ID": self._warcinfo_id})
             self._builder.write_request_response_pair(req, resp)
         else:
             self._builder.write_record(resp)
@@ -295,7 +314,8 @@ class WarcWriter:
         need a shared index outside any single warrior's reach.
         """
         rec = self._builder.create_revisit_record(
-            target, payload_digest, refers_to_target, refers_to_date)
+            target, payload_digest, refers_to_target, refers_to_date,
+            warc_headers_dict={"WARC-Warcinfo-ID": self._warcinfo_id})
         self._builder.write_record(rec)
         return (rec.rec_headers.get_header("WARC-Date"),
                rec.rec_headers.get_header("WARC-Record-ID"))

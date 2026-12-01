@@ -78,7 +78,13 @@ def http_get(url, headers=None, retries=4, timeout=90, backoff=3.0):
     if parsed.query:
         path += "?" + parsed.query
     request_line = "GET %s HTTP/1.1" % path
-    request_headers = [("Host", parsed.netloc)] + list(hdrs.items())
+    # urllib/http.client silently add these two to every request this makes
+    # (confirmed by spying on the real socket write, not assumed): since
+    # `hdrs` never sets either itself, they are unconditionally present on
+    # the wire, and a `request` record that omits them would under-claim
+    # what was actually sent.
+    request_headers = ([("Host", parsed.netloc)] + list(hdrs.items())
+                       + [("Accept-Encoding", "identity"), ("Connection", "close")])
     last = None
     for attempt in range(retries):
         try:
