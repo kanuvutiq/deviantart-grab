@@ -1332,7 +1332,8 @@ def extract_profile(html):
 
 
 # --------------------------------------------------------------------------
-# outlinks: candidates for ArchiveTeam's URLTeam / urls-grab
+# outlinks: candidates for ArchiveTeam's URLs project (tracker `urls`, not
+# the unrelated URLTeam project)
 # --------------------------------------------------------------------------
 # DeviantArt's own domains, including its two shortlink services (sta.sh for
 # stash items, fav.me for favourites/deviation permalinks): links to these
@@ -1351,12 +1352,14 @@ def extract_outlinks(rec):
     `text <https://...>` (see `_tiptap_text`), so a plain URL regex over the
     already-decoded text finds them without re-walking the markup tree.
 
-    This does NOT submit anywhere: ArchiveTeam's URLTeam/`urls-grab` is
-    populated from curated files in `ArchiveTeam/urls-sources`, not a live
-    per-grab submission API, so there is nothing to call. It only collects
-    candidates as a manifest/WARC sidecar for a human to curate later --
-    the same role `rec["comments"]`/`rec["journal"]` already play for their
-    own content.
+    This does NOT submit anywhere by itself: there is no API, only a manual
+    process (compress a list, upload it via transfer.archivete.am with a
+    token from a channel op, post the resulting link in the URLs project's
+    own IRC channel -- see https://wiki.archiveteam.org/index.php/URLs "How
+    to help if you have lists of URLs"). It only collects candidates as a
+    manifest/WARC sidecar an operator could use to do that manual
+    submission themselves -- the same role `rec["comments"]`/
+    `rec["journal"]` already play for their own content.
     """
     texts = []
     journal = rec.get("journal")
