@@ -37,15 +37,18 @@ FAKE_HEAD = (b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n"
 
 
 def sha1(b):
+    # base32, not hex: the IIPC spec's own examples, Common Crawl and
+    # Heritrix all encode WARC digests this way, and so does warcio.
+    import base64
     import hashlib
-    return "sha1:" + hashlib.sha1(b).hexdigest()
+    return "sha1:" + base64.b32encode(hashlib.sha1(b).digest()).decode("ascii")
 
 
 def fake_fetch_crop(meta, w, h, x, y, log=print, head_sink=None):
     """Synthetic window: pixel values encode the ABSOLUTE (x, y) canvas position,
     so a tile pasted at the wrong offset cannot match the archive."""
     if head_sink is not None:
-        head_sink[:] = [FAKE_HEAD]
+        head_sink[:] = [{"__raw_head__": FAKE_HEAD}]
     i = ((np.arange(w) + x) // 8) % 256
     j = ((np.arange(h) + y) // 8) % 256
     R = np.tile(i, (h, 1))
@@ -95,9 +98,15 @@ def test_windows():
         assert h["WARC-Payload-Digest"] != h["WARC-Block-Digest"], \
             "digests identical -> HTTP head was counted in the payload digest"
     for _, h, p, hh in recs:
-        if h.get("WARC-Type") != "response":
+        # warcinfo is descriptive fields, not a "payload" -- warcio (like the
+        # IIPC spec's own warcinfo example) gives it a block digest only.
+        if h.get("WARC-Type") == "resource":
             assert hh == b"" and sha1(p) == h["WARC-Payload-Digest"] \
                 == h["WARC-Block-Digest"], "unframed record digest wrong"
+        elif h.get("WARC-Type") == "warcinfo":
+            assert hh == b"" and "WARC-Payload-Digest" not in h \
+                and sha1(p) == h["WARC-Block-Digest"], \
+                "warcinfo digest wrong"
 
     tw, th = min(CAPS[0], NATIVE[0]), min(CAPS[1], NATIVE[1])
     xs, ys = dacore._offsets(NATIVE[0], tw), dacore._offsets(NATIVE[1], th)
@@ -155,7 +164,8 @@ def test_revisit_dedup():
     def fake_fetch_crop(meta, w, h, x, y, log=print, head_sink=None):
         calls.append((x, y))
         if head_sink is not None:
-            head_sink[:] = [b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n"]
+            head_sink[:] = [{"__raw_head__":
+                            b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n"}]
         arr = np.zeros((h, w, 3), np.uint8)
         arr[:, :, 0] = 42
         buf = io.BytesIO()

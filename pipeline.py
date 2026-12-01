@@ -357,6 +357,7 @@ class ArchiveItem(SimpleTask):
                           zstd_dict=ZSTD_DICT,
                           extra_fields={
                               "operator": OPERATOR,
+                              "http-header-user-agent": USER_AGENT,
                               "deviantart-dld-script-version": VERSION,
                               "deviantart-item":
                                   item["item_name"].replace("\0", " ")[:200],

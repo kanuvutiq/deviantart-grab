@@ -45,14 +45,40 @@ class DAError(Exception):
     """Raised for any unrecoverable fetch/parse problem."""
 
 
+def _sha1_warc_digest(data):
+    """A later `revisit` record's `payload_digest` (tracked in `warc_targets`,
+    independent of the WARC itself) must be computed exactly the way
+    warcutil.WarcWriter (via warcio) encodes WARC-Payload-Digest, or it will
+    never match the original record's -- see warcutil.sha1_digest."""
+    import warcutil
+    return warcutil.sha1_digest(data)
+
+
 # --------------------------------------------------------------------------
 # low level helpers
 # --------------------------------------------------------------------------
 def http_get(url, headers=None, retries=4, timeout=90, backoff=3.0):
-    """GET with retry/backoff on transient errors. Returns (bytes, headers)."""
+    """GET with retry/backoff on transient errors. Returns (bytes, headers).
+
+    `headers` also carries three private, underscore-fenced keys a WARC writer
+    needs and nothing else should read: `__raw_head__` (verbatim status line +
+    response headers, for the HTTP-framed `response` record body),
+    `__request_line__` / `__request_headers__` (what was actually sent, for
+    the paired `request` record every other ArchiveTeam/IIPC WARC carries --
+    a lone `response` record documents what came back but not what was asked
+    for), and `__ip__` (the server's resolved address, for `WARC-IP-Address`
+    -- best-effort via the live socket; `None` if introspection ever fails,
+    rather than fabricating one).
+    """
     hdrs = {"User-Agent": UA, "Accept": "*/*", "Accept-Language": "en-US,en;q=0.9"}
     if headers:
         hdrs.update(headers)
+    parsed = urllib.parse.urlsplit(url)
+    path = parsed.path or "/"
+    if parsed.query:
+        path += "?" + parsed.query
+    request_line = "GET %s HTTP/1.1" % path
+    request_headers = [("Host", parsed.netloc)] + list(hdrs.items())
     last = None
     for attempt in range(retries):
         try:
@@ -78,6 +104,12 @@ def http_get(url, headers=None, retries=4, timeout=90, backoff=3.0):
                     lines.append("%s: %s" % (k, v))
                 hd["__raw_head__"] = ("\r\n".join(lines) + "\r\n\r\n").encode(
                     "utf-8", "replace")
+                hd["__request_line__"] = request_line
+                hd["__request_headers__"] = request_headers
+                try:
+                    hd["__ip__"] = resp.fp.raw._sock.getpeername()[0]
+                except Exception:
+                    hd["__ip__"] = None
                 return body, hd
         except urllib.error.HTTPError as exc:
             last = exc
@@ -97,8 +129,9 @@ def http_get(url, headers=None, retries=4, timeout=90, backoff=3.0):
 def fetch_page_html(url, cookies=None, raw_sink=None):
     """Fetch a deviantart.com page. Raises DAError with a WAF hint on 403.
 
-    `raw_sink` is a one-element list that receives the raw HTTP head bytes so a
-    WARC `response` record can carry the full transaction.
+    `raw_sink` is a one-element list that receives the full `http_get()`
+    headers dict (raw HTTP head, request line/headers, resolved IP) so a WARC
+    `response`+`request` record pair can carry the full transaction.
     """
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -109,7 +142,7 @@ def fetch_page_html(url, cookies=None, raw_sink=None):
     try:
         data, hdrs = http_get(url, headers=headers, retries=2)
         if raw_sink is not None:
-            raw_sink[:] = [hdrs.get("__raw_head__") or b""]
+            raw_sink[:] = [hdrs]
     except DAError as exc:
         if "403" in str(exc):
             raise DAError(
@@ -533,11 +566,12 @@ def _offsets(total, tile):
 
 
 def fetch_crop(meta, w, h, x, y, log=print, head_sink=None):
-    """Fetch one /v1/crop/ window. `head_sink` receives the raw HTTP head."""
+    """Fetch one /v1/crop/ window. `head_sink` receives the full `http_get()`
+    headers dict (see `fetch_page_html`)."""
     url = crop_url(meta, w, h, x, y)
     data, hdrs = http_get(url)
     if head_sink is not None:
-        head_sink[:] = [hdrs.get("__raw_head__") or b""]
+        head_sink[:] = [hdrs]
     log("  crop w=%d h=%d x=%d y=%d -> %d bytes (%s)"
         % (w, h, x, y, len(data), hdrs.get("Content-Type", "?")))
     return data
@@ -580,20 +614,24 @@ def download_fullres(meta, out_dir, tile_w=None, tile_h=None, verify=True,
     # instead of silently dropping the duplicate with no WARC record at all.
     warc_targets = []
 
-    def record_window(w, h, x, y, data, head=None):
+    def record_window(w, h, x, y, data, hdrs=None):
         if warc is None:
             return
         ctype = "image/png" if meta["ext"] == "png" else (
             "image/gif" if meta["ext"] == "gif" else "image/jpeg")
         url = crop_url(meta, w, h, x, y)
-        if head:
+        if hdrs and hdrs.get("__raw_head__"):
             # A crop window is a real HTTP transaction, so it belongs in a
-            # `response` record with the status line and headers intact.
-            date, _ = warc.write_record("response", url, data, ctype, http_head=head)
+            # `response`+`request` record pair with the status line, headers
+            # and the server's IP intact -- not just the bytes that came back.
+            date, _ = warc.write_record(
+                "response", url, data, ctype, http_head=hdrs["__raw_head__"],
+                ip=hdrs.get("__ip__"), request_line=hdrs.get("__request_line__"),
+                request_headers=hdrs.get("__request_headers__"))
         else:
             date, _ = warc.write_record("resource", url, data, ctype)
         warc_targets.append({"url": url, "date": date,
-                            "digest": "sha1:" + hashlib.sha1(data).hexdigest()})
+                            "digest": _sha1_warc_digest(data)})
 
     requested = method                 # what the caller asked for, before routing
     if method is None:
@@ -633,9 +671,11 @@ def download_fullres(meta, out_dir, tile_w=None, tile_h=None, verify=True,
                 dl_date, _ = warc.write_record(
                     "response", dl_url, data,
                     dl_hdrs.get("Content-Type") or "application/octet-stream",
-                    http_head=dl_head or None)
+                    http_head=dl_head or None, ip=dl_hdrs.get("__ip__"),
+                    request_line=dl_hdrs.get("__request_line__"),
+                    request_headers=dl_hdrs.get("__request_headers__"))
                 warc_targets.append({"url": dl_url, "date": dl_date,
-                                    "digest": "sha1:" + hashlib.sha1(data).hexdigest()})
+                                    "digest": _sha1_warc_digest(data)})
             img = Image.open(io.BytesIO(data))
             W, H = img.size
             meta["width"], meta["height"] = W, H
@@ -1419,10 +1459,14 @@ def archive_url(url, out_dir, warc=None, cookies=None, verify=False,
         rec["files"].append(hp)
         rec["html_path"] = hp
         if warc:
-            head = raw_head[0] if raw_head and raw_head[0] else \
+            page_hdrs = raw_head[0] if raw_head else {}
+            head = page_hdrs.get("__raw_head__") or \
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
             warc.write_record("response", url, html.encode("utf-8"),
-                              "text/html; charset=utf-8", http_head=head)
+                              "text/html; charset=utf-8", http_head=head,
+                              ip=page_hdrs.get("__ip__"),
+                              request_line=page_hdrs.get("__request_line__"),
+                              request_headers=page_hdrs.get("__request_headers__"))
         metas = extract_metadata(html)
         rec["comments"] = extract_comments(html)
         rec["journal"] = extract_journal(html)

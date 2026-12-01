@@ -117,7 +117,7 @@ python3 -c "import sysconfig,shutil; p=sysconfig.get_paths()['purelib']; \
 ## Tests
 
 ```
-pip install pillow numpy zstandard
+pip install pillow numpy zstandard warcio
 python3 tests/test_core.py tests/test_extract.py tests/test_warc_windows.py \
         tests/test_tiling.py tests/test_pipeline.py
 python3 tests/test_integration.py /path/to/a/saved/deviation/page.html
@@ -127,6 +127,22 @@ The first five are offline except `test_tiling.py` (hits the live WixMP CDN
 only, read-only). `test_integration.py` runs the full warrior task chain
 against the live CDN; it needs a saved page capture because DeviantArt's WAF
 blocks datacenter IPs on the HTML routes (see "Known gaps" above).
+
+## WARC output
+
+Records are written with [`warcio`](https://github.com/webrecorder/warcio) —
+the same library ArchiveTeam's other Python-based warrior pipelines
+(`NewsGrabber-Warrior`, `instaudio-grab`) import — not a hand-rolled
+serializer. That gets digest encoding (`sha1:<base32>`, matching the IIPC
+spec's own examples, Common Crawl and Heritrix), the `response`/`request`
+pairing via `WARC-Concurrent-To` with `WARC-IP-Address` set, and the
+`application/http; msgtype=...` vs real-media-type `Content-Type` distinction
+for free, cross-checked with `warcio`'s own `check`/`index` CLI rather than
+only this project's own reader. The one piece no Python library provides —
+ArchiveTeam's `.warc.zst` container, zstd with a shared-dictionary skippable
+frame, one frame per record — is still bespoke, built as a thin wrapper
+around `warcio`'s own record writer so the bytes it compresses are identical
+to what `warcio` would write uncompressed.
 
 ## Other problems
 

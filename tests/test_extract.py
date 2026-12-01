@@ -13,6 +13,7 @@ import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
 import dacore
+import warcutil
 from warcutil import WarcWriter
 
 STATE = {
@@ -160,19 +161,24 @@ def test_sitemaps():
 
 
 def test_warc():
+    # `resource`, not `response`: these bytes carry no HTTP status line, and
+    # warcio (correctly) refuses to label unframed bytes as a `response`
+    # record -- that record type's Content-Type is `application/http`, and
+    # trying to auto-parse HTTP headers out of raw HTML raises, exactly as it
+    # should for a real captured-but-mislabeled transaction.
     tmp = tempfile.mkdtemp()
     path = os.path.join(tmp, "t.warc.gz")
     w = WarcWriter(path)
-    w.write_record("response", "https://example.org/page", b"<html>hi</html>",
+    w.write_record("resource", "https://example.org/page", b"<html>hi</html>",
                    "text/html")
-    w.write_record("response", "https://example.org/img.png", b"\x89PNG" + b"0" * 40,
+    w.write_record("resource", "https://example.org/img.png", b"\x89PNG" + b"0" * 40,
                    "image/png")
     w.close()
     with gzip.open(path, "rb") as fh:
         data = fh.read()
     assert data.count(b"WARC/1.0") == 3  # warcinfo + 2 records
     assert b"<html>hi</html>" in data and b"\x89PNG" + b"0" * 40 in data
-    digest = "sha1:" + hashlib.sha1(b"<html>hi</html>").hexdigest()
+    digest = warcutil.sha1_digest(b"<html>hi</html>")
     assert digest.encode() in data
     assert b"WARC-Target-URI: https://example.org/img.png" in data
     print("test_warc: 3 records, payloads + digests + target URIs OK")
@@ -387,9 +393,9 @@ def test_warcextract():
                 assert not payload.startswith(b"HTTP/"), (ext, "head not stripped")
                 assert payload.startswith(b"\x89PNG"), (ext, payload[:8])
                 assert hhead and hhead.startswith(b"HTTP/1.1 200 OK\r\n")
-                assert ("sha1:" + hashlib.sha1(payload).hexdigest()
+                assert (warcutil.sha1_digest(payload)
                         == h["WARC-Payload-Digest"]), ext
-                assert ("sha1:" + hashlib.sha1(hhead + payload).hexdigest()
+                assert (warcutil.sha1_digest(hhead + payload)
                         == h["WARC-Block-Digest"]), ext
             else:
                 assert hhead == b"", ext

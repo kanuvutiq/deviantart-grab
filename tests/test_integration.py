@@ -91,7 +91,7 @@ def main(page_path=None):
 
     def fake_fetch_page_html(url, cookies=None, raw_sink=None):
         if raw_sink is not None:
-            raw_sink[:] = [head]
+            raw_sink[:] = [{"__raw_head__": head}]
         return page_html
 
     dacore.fetch_page_html = fake_fetch_page_html

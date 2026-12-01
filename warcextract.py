@@ -177,8 +177,7 @@ def main(argv=None):
         all_recs = [(h.get("WARC-Target-URI"), h, p) for _, h, p, _ in records]
 
         def digest_ok(h, p):
-            return h.get("WARC-Payload-Digest", "") == (
-                "sha1:" + hashlib.sha1(p).hexdigest())
+            return h.get("WARC-Payload-Digest", "") == warcutil.sha1_digest(p)
 
         def audit_image(img):
             """No single record holds the full-resolution file any more (see
@@ -311,12 +310,17 @@ def main(argv=None):
         out = os.path.join(args.out_dir, "%03d-%s%s" % (idx, name, ext))
         with open(out, "wb") as fh:
             fh.write(p)          # body only: the HTTP head is NOT written out
-        digest = "sha1:" + hashlib.sha1(p).hexdigest()
-        good = digest == h.get("WARC-Payload-Digest")
+        digest = warcutil.sha1_digest(p)
+        # warcinfo has no "payload" concept distinct from its block (it's not
+        # HTTP-framed), so warcio gives it a WARC-Block-Digest only -- check
+        # against that instead of a WARC-Payload-Digest that doesn't exist.
+        expected = (h.get("WARC-Block-Digest") if h.get("WARC-Type") == "warcinfo"
+                   else h.get("WARC-Payload-Digest"))
+        good = digest == expected
         ok = good
         if hhead:
             # block digest must cover head+body
-            bd = "sha1:" + hashlib.sha1(hhead + p).hexdigest()
+            bd = warcutil.sha1_digest(hhead + p)
             ok = ok and bd == h.get("WARC-Block-Digest")
         print("extracted %s  (%d bytes, payload-digest %s%s)"
               % (out, len(p), "OK" if good else "MISMATCH!",
