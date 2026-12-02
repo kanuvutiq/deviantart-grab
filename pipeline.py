@@ -113,7 +113,8 @@ except NameError:
     HERE = os.getcwd()
 sys.path.insert(0, HERE)   # dacore.py/warcutil.py live right here, repo root
 import dacore                                              # noqa: E402
-from warcutil import WarcWriter, SOFTWARE, fetch_zstd_dict_meta  # noqa: E402
+from warcutil import WarcWriter, SOFTWARE, fetch_zstd_dict_meta, \
+    submit_backfeed                                        # noqa: E402
 
 ###########################################################################
 # The version number of this pipeline definition.
@@ -159,6 +160,21 @@ REQUEST_DELAY = float(os.environ.get("DA_REQUEST_DELAY", "0.25"))
 # would otherwise grind through a whole 1000-item multi-item WARC at full
 # request rate against a WAF that has already made its answer clear.
 WAF_ABORT = int(os.environ.get("DA_WAF_ABORT", "5"))
+
+# Entirely optional, off by default: ArchiveTeam's real, live, automated path
+# for feeding a grab's discovered outlinks into the separate URLs project
+# (tracker `urls`) -- confirmed from the official *-grab projects' own lua
+# sources (see warcutil.submit_backfeed's docstring for the citations), not
+# speculative. The key is a project-and-queue-specific credential only
+# ArchiveTeam issues when a project is actually registered; this project is a
+# reimplementation of deviantart-grab, not that official project itself, and
+# has no key of its own, so this stays unset and submission falls back to the
+# sidecar-only collection it has always done. NEVER set this to
+# deviantart-grab's own real key (`urls-fx8zdet5bt0erac4`, visible in its
+# public source) -- that would submit this project's discovered outlinks
+# into a live production queue under someone else's project identity,
+# without authorization.
+URLS_BACKFEED_KEY = os.environ.get("DA_URLS_BACKFEED_KEY") or None
 
 # Recommended `run-pipeline3 --concurrent` / warrior CONCURRENT_ITEMS: 2.
 # ArchiveTeam channel topics conventionally state this; this project has never
@@ -441,6 +457,21 @@ class ArchiveItem(SimpleTask):
                 fh.write("%s\n" % name)
         item["bad_items"] = [b[0] for b in bad]
         item["bad_item_reasons"] = dict(bad)
+
+        # Real, automated submission to ArchiveTeam's URLs project, when an
+        # operator has one of its own (see URLS_BACKFEED_KEY above) -- off
+        # by default, sidecar-only otherwise, same as always.
+        if URLS_BACKFEED_KEY:
+            all_outlinks = []
+            seen_outlinks = set()
+            for d in done:
+                for url in (d["record"].get("outlinks") or []):
+                    if url not in seen_outlinks:
+                        seen_outlinks.add(url)
+                        all_outlinks.append(url)
+            if all_outlinks:
+                submit_backfeed(all_outlinks, URLS_BACKFEED_KEY,
+                               log=item.log_output)
 
         # `_data.txt` is the conventional per-item sidecar: the manifest lives
         # there as well as in the WARC, so a reviewer can see what was fetched

@@ -425,6 +425,85 @@ def test_warcextract():
           "are bodies only; digests split; --rebuild pixel-exact")
 
 
+def test_submit_backfeed_success():
+    """Protocol match against the real official *-grab projects' lua hooks
+    (see warcutil.submit_backfeed's docstring): NUL-joined body with a
+    trailing NUL, POSTed to BACKFEED_HOST + key, success means HTTP 200 with
+    a JSON {"status_code": 200} body."""
+    sent = {}
+
+    class FakeResponse:
+        def __init__(self, body):
+            self._body = body
+        def getcode(self):
+            return 200
+        def read(self):
+            return self._body
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=60):
+        sent["url"] = req.full_url
+        sent["body"] = req.data
+        return FakeResponse(b'{"status_code": 200}')
+
+    import urllib.request
+    real = urllib.request.urlopen
+    urllib.request.urlopen = fake_urlopen
+    try:
+        warcutil.submit_backfeed(["https://a.example/1", "https://b.example/2"],
+                                 "urls-testkey123", log=lambda *_: None)
+    finally:
+        urllib.request.urlopen = real
+    assert sent["url"] == warcutil.BACKFEED_HOST + "urls-testkey123"
+    assert sent["body"] == b"https://a.example/1\x00https://b.example/2\x00"
+    print("test_extract: submit_backfeed POSTs a NUL-joined, NUL-terminated "
+          "body to BACKFEED_HOST + key, matching the real *-grab projects")
+
+
+def test_submit_backfeed_retries_then_raises():
+    """A permanently-failing backfeed must retry with backoff, then raise --
+    never silently drop a discovered outlink."""
+    attempts = []
+
+    class FakeResponse:
+        def getcode(self):
+            return 500
+        def read(self):
+            return b"error"
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=60):
+        attempts.append(1)
+        return FakeResponse()
+
+    import urllib.request
+    import time as time_module
+    real_urlopen = urllib.request.urlopen
+    real_sleep = time_module.sleep
+    urllib.request.urlopen = fake_urlopen
+    time_module.sleep = lambda *_: None
+    try:
+        raised = False
+        try:
+            warcutil.submit_backfeed(["https://a.example/1"], "urls-testkey123",
+                                     log=lambda *_: None, max_tries=3)
+        except Exception:
+            raised = True
+    finally:
+        urllib.request.urlopen = real_urlopen
+        time_module.sleep = real_sleep
+    assert raised
+    assert len(attempts) == 3
+    print("test_extract: submit_backfeed retries a failing submission with "
+          "backoff, then raises rather than silently dropping it")
+
+
 def main():
     test_extraction()
     test_outlinks()
@@ -434,6 +513,8 @@ def main():
     test_warc()
     test_warcextract()
     test_dedupe()
+    test_submit_backfeed_success()
+    test_submit_backfeed_retries_then_raises()
     print("test_extract: all passed")
 
 

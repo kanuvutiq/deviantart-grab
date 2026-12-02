@@ -1352,14 +1352,18 @@ def extract_outlinks(rec):
     `text <https://...>` (see `_tiptap_text`), so a plain URL regex over the
     already-decoded text finds them without re-walking the markup tree.
 
-    This does NOT submit anywhere by itself: there is no API, only a manual
-    process (compress a list, upload it via transfer.archivete.am with a
-    token from a channel op, post the resulting link in the URLs project's
-    own IRC channel -- see https://wiki.archiveteam.org/index.php/URLs "How
-    to help if you have lists of URLs"). It only collects candidates as a
-    manifest/WARC sidecar an operator could use to do that manual
-    submission themselves -- the same role `rec["comments"]`/
-    `rec["journal"]` already play for their own content.
+    This function only collects candidates into `rec["outlinks"]`; it does
+    not submit them anywhere itself. ArchiveTeam's real, official `*-grab`
+    projects feed outlinks into the URLs project automatically, at archive
+    time, via a live backfeed API (`POST
+    https://legacy-api.arpa.li/backfeed/legacy/<key>`, confirmed directly
+    from deviantart-grab/reddit-grab/etc.'s own source -- see
+    warcutil.submit_backfeed's docstring); `pipeline.py` implements that
+    identical mechanism behind an off-by-default operator setting, since
+    the key is a credential only ArchiveTeam issues once a project is
+    registered, which this reimplementation isn't. Here, this just returns
+    the candidates -- the same role `rec["comments"]`/`rec["journal"]`
+    already play for their own content.
     """
     texts = []
     journal = rec.get("journal")

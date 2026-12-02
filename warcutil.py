@@ -105,6 +105,85 @@ def fetch_zstd_dict_meta(project, cache_dir=None, log=print):
         return None, None
 
 
+BACKFEED_HOST = "https://legacy-api.arpa.li/backfeed/legacy/"
+
+
+def submit_backfeed(items, key, log=print, max_batch=1000, max_tries=5):
+    """Submit discovered items/URLs to an ArchiveTeam project's tracker queue
+    -- most relevantly here, a project's own backfeed key for ArchiveTeam's
+    URLs project (tracker `urls`), the real, live, automated path a grab's
+    discovered outlinks take into that project. This is not speculative:
+    confirmed directly from the real, official `*-grab` projects' own
+    `wget.callbacks.finish` hooks (`deviantart-grab/deviantart.lua`,
+    `reddit-grab/reddit.lua`, `subscene-grab/subscene.lua`,
+    `bufftoon-grab/bufftoon.lua`, `youtube-grab/youtube.lua`, and others),
+    all of which POST to this exact endpoint, and from ArchiveTeam's own
+    `offload-sender` tool, which does the identical thing from Python.
+
+    `key` is a project-and-queue-specific credential ArchiveTeam issues when
+    a project is actually registered -- e.g. deviantart-grab's own real,
+    live key for its outlinks queue is `urls-fx8zdet5bt0erac4`, visible in
+    its public source. That key belongs to that official project; USING IT
+    HERE WOULD MEAN INJECTING THIS PROJECT'S DISCOVERED OUTLINKS INTO A
+    REAL, LIVE, PRODUCTION ARCHIVETEAM QUEUE UNDER SOMEONE ELSE'S PROJECT
+    IDENTITY, WITHOUT AUTHORIZATION -- never do that. This project (a
+    reimplementation of deviantart-grab, not that official project itself)
+    has no registered project id and so has no key of its own; callers must
+    leave `key` unset until one is actually issued, at which point this
+    function needs no other change to go live.
+
+    Protocol, matched exactly to the lua sources above: each batch of up to
+    `max_batch` items is NUL-joined with a trailing NUL and POSTed as the
+    request body to `BACKFEED_HOST + key`; retried with exponential backoff
+    (`max_tries` attempts) on any non-200 response or `status_code` other
+    than 200 in a JSON response body, matching deviantart-grab's own check
+    (some official projects check only the HTTP status; this follows the
+    stricter variant). Raises after exhausting retries -- the real lua
+    hooks treat backfeed failure as fatal to the whole grab run
+    (`kill_grab()`), not a soft failure to shrug off, because a discovered
+    outlink silently dropped here is gone for good.
+    """
+    import time
+    import urllib.request
+    import urllib.error
+
+    items = list(items)
+    for i in range(0, len(items), max_batch):
+        batch = items[i:i + max_batch]
+        body = ("\0".join(batch) + "\0").encode("utf-8")
+        tries = 0
+        while tries < max_tries:
+            try:
+                req = urllib.request.Request(
+                    BACKFEED_HOST + key, data=body, method="POST")
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    status = r.getcode()
+                    resp_body = r.read()
+            except urllib.error.HTTPError as exc:
+                status, resp_body = exc.code, exc.read()
+            except Exception as exc:
+                status, resp_body = None, str(exc).encode("utf-8")
+
+            ok = False
+            if status == 200:
+                try:
+                    ok = json.loads(resp_body.decode("utf-8", "replace")
+                                    ).get("status_code") == 200
+                except ValueError:
+                    ok = True   # some official projects check HTTP status only
+            if ok:
+                log("submitted %d item(s) to backfeed %s" % (len(batch), key))
+                break
+            log("backfeed submission failed (status=%s): %s; retrying"
+               % (status, resp_body[:200] if resp_body else resp_body))
+            tries += 1
+            time.sleep(2 ** tries)
+        else:
+            raise Exception(
+                "failed to submit %d item(s) to backfeed %s after %d "
+                "tries" % (len(batch), key, max_tries))
+
+
 def fetch_zstd_dict(project, cache_dir=None, log=print):
     """Download (and cache) a project's shared zstd dictionary.
 

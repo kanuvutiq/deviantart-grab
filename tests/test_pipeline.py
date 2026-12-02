@@ -284,6 +284,50 @@ def test_archive_item():
           "MoveFiles promotes, empty pages raise")
 
 
+def test_archive_item_submits_backfeed_when_key_configured():
+    """Off by default (URLS_BACKFEED_KEY unset, as shipped): no call at all.
+    When an operator configures a real key, outlinks collected across the
+    whole batch are deduped and submitted in one call."""
+    tmp = tempfile.mkdtemp()
+    real = dacore.archive_url
+    real_submit = P.submit_backfeed
+    calls = []
+
+    dacore.archive_url = lambda url, d, warc=None, verify=False, log=print, delay=0.0, seen_images=None: {
+        "url": url, "html_path": os.path.join(d, "page.html"),
+        "images": [], "comments": [], "journal": None, "profile": None,
+        "outlinks": ["https://a.example/1", "https://shared.example/x"],
+    }
+    P.submit_backfeed = lambda items, key, log=print: calls.append((list(items), key))
+    try:
+        item = _fake_item(tmp, "deviation:10")
+        P.URLS_BACKFEED_KEY = None
+        P.ArchiveItem().process(item)
+        assert calls == []   # unset by default -> never called
+
+        dacore.archive_url = lambda url, d, warc=None, verify=False, log=print, delay=0.0, seen_images=None: {
+            "url": url, "html_path": os.path.join(d, "page.html"),
+            "images": [], "comments": [], "journal": None, "profile": None,
+            "outlinks": ["https://shared.example/x", "https://b.example/2"],
+        }
+        item2 = _fake_item(tmp, "deviation:11")
+        P.URLS_BACKFEED_KEY = "urls-testkey123"
+        P.ArchiveItem().process(item2)
+        assert len(calls) == 1
+        items, key = calls[0]
+        assert key == "urls-testkey123"
+        assert sorted(items) == sorted(
+            ["https://shared.example/x", "https://b.example/2"])
+    finally:
+        dacore.archive_url = real
+        P.submit_backfeed = real_submit
+        P.URLS_BACKFEED_KEY = None
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("test_pipeline: ArchiveItem submits deduped batch outlinks to the "
+          "backfeed only when an operator has configured a real key")
+
+
+
 def test_move_files_rejects_empty():
     tmp = tempfile.mkdtemp()
     try:
@@ -572,6 +616,7 @@ def main():
     test_resolve()
     test_prepare_dirs()
     test_archive_item()
+    test_archive_item_submits_backfeed_when_key_configured()
     test_multi_item()
     test_waf_circuit_breaker()
     test_set_bad_urls()
