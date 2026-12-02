@@ -1099,8 +1099,18 @@ def walk_comments(node, out=None, depth=0):
     A 'comment' is any dict carrying a string ``body`` plus an author/user
     key; replies live under arbitrary nesting (replies/items/children/...)
     and are picked up by the recursion, with ``depth`` and ``parent``
-    preserving the thread shape (spill-over pages are fetched by the caller
-    and merged, so nesting that spans pages keeps its depth).
+    preserving the thread shape.
+
+    This only sees whatever comments DeviantArt's own server-rendered
+    initial page state embeds -- confirmed by reading this project's own
+    call site (`extract_comments`), which calls this exactly once per page
+    fetch with no follow-up request of any kind. For a lightly-commented
+    page that's everything; for a heavily-commented one it's a partial,
+    front-page-only capture, not a complete thread. The real comment-
+    pagination endpoint (`/api/v1/oauth2/comments/deviation/<id>`) needs an
+    OAuth2 access token, which this project deliberately doesn't use
+    anywhere else (see README) -- so this is a real, acknowledged gap, not
+    an oversight to quietly paper over with an inaccurate docstring.
     """
     if out is None:
         out = []
