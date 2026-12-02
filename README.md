@@ -86,6 +86,29 @@ warrior IP; this has never been run against the real ArchiveTeam tracker.
 exposes your IP to deviantart.com/the wixmp CDN and to whatever tracker/rsync
 target you configure, same as any crawler.
 
+## Corpus size: a real estimate, not a guess
+
+Methodology (see `deviantart-items`' `da_items.py` for the full
+methodology and sampling code): DeviantArt's own sitemap index lists
+9,588 child sitemaps; a 12-child stratified random sample (seed
+20261127) measured:
+
+```
+art 71.5%  gallery 6.6%  favourites 5.9%  profile-root/about/posts/shop
+3.1% each  status-update 1.8%  poll 0.8%  journal 0.7%  + commission,
+blog, tier, aboutus
+
+urls/child: mean 41,073  median 50,000  min 8,698  max 50,000
+```
+
+**Estimate: ≈3.94×10⁸ URLs total, ≈2.82×10⁸ of them `/art/<slug>-<id>`
+deviation pages** — close enough to DeviantArt's own ~2.4×10⁸
+submission-id estimate to be the strongest available evidence that the
+sitemaps enumerate essentially all publicly listed deviations, not a
+small slice of them. This is sitemap-listed, currently-public content
+only — deleted, private, and withheld-from-sitemap content is invisible
+to this method by construction (see `deviantart-items`' README).
+
 ## Setup instructions
 
 ### Docker (recommended)
