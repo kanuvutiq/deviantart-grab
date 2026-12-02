@@ -85,9 +85,8 @@ warrior IP; this has never been run against the real ArchiveTeam tracker;
 embeds, not a guaranteed-complete thread** -- a lightly-commented page gets
 everything, a heavily-commented one gets a front-page-only partial capture,
 since the real comment-pagination endpoint needs an OAuth2 access token
-this project deliberately doesn't use anywhere (found via a post-release
-audit of an earlier, inaccurate docstring that claimed otherwise -- see
-`dacore.py`'s `walk_comments`).
+this project deliberately doesn't use anywhere (see `dacore.py`'s
+`walk_comments`).
 **Recommended concurrency: 2**, conservative pending real-world reports (see
 `pipeline.py`'s `WAF_ABORT`/`DELAY` comments for the reasoning). Running this
 exposes your IP to deviantart.com/the wixmp CDN and to whatever tracker/rsync
