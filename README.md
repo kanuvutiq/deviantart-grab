@@ -157,6 +157,16 @@ only, read-only). `test_integration.py` runs the full warrior task chain
 against the live CDN; it needs a saved page capture because DeviantArt's WAF
 blocks datacenter IPs on the HTML routes (see "Known gaps" above).
 
+A sibling project in this same family (`newsmth-grab`), while adding its
+own version of the outlinks feature this project already had, found that
+`urlsplit()` can raise `ValueError` ("Invalid IPv6 URL") on some real
+URL-shaped text instead of just finding no hostname -- a previously
+undiscovered latent crash risk in `dacore.extract_outlinks()`, present
+here too (just never triggered by this project's own sampled real
+content). Fixed with a `try/except`, with a regression test
+(`test_outlinks_survives_an_unparseable_url_shaped_string` in
+`tests/test_extract.py`).
+
 ## WARC output
 
 Records are written with [`warcio`](https://github.com/webrecorder/warcio) —
