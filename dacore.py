@@ -1401,7 +1401,17 @@ def extract_outlinks(rec):
     for text in texts:
         for url in _OUTLINK_RE.findall(text):
             url = url.rstrip(").,;:!?’'\"")
-            host = (urllib.parse.urlsplit(url).hostname or "").lower()
+            # A real, confirmed live crash found while adding this same
+            # extract_outlinks convention to this warrior family's
+            # newsmth-grab sibling: some real free text produces a
+            # URL-shaped substring urlsplit() raises ValueError on
+            # ("Invalid IPv6 URL") rather than just finding no hostname.
+            # Never let failing to extract one outlink abort the whole
+            # archive.
+            try:
+                host = (urllib.parse.urlsplit(url).hostname or "").lower()
+            except ValueError:
+                continue
             if not host or any(host == d or host.endswith("." + d)
                               for d in _INTERNAL_DOMAINS):
                 continue

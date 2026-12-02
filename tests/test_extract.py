@@ -87,6 +87,21 @@ def test_outlinks():
           "duplicates deduped, trailing punctuation stripped")
 
 
+def test_outlinks_survives_an_unparseable_url_shaped_string():
+    """A real, confirmed live crash found on this warrior family's
+    newsmth-grab sibling: some real free text produces a URL-shaped
+    substring urlsplit() raises ValueError on ('Invalid IPv6 URL')
+    instead of just finding no hostname -- this must never abort
+    extraction of the other, real outlinks in the same text."""
+    rec = {"journal": {"text": ("bad http://example.com·[FROM: 1.2.3.4] "
+                                "but good https://real.example/x")},
+          "comments": [], "profile": None}
+    outlinks = dacore.extract_outlinks(rec)
+    assert outlinks == ["https://real.example/x"]
+    print("test_outlinks: extract_outlinks skips a URL-shaped string "
+          "urlsplit can't parse, instead of crashing the whole extraction")
+
+
 def test_profile_module_based_page():
     """extract_profile() on DA's CURRENT page structure.
 
@@ -507,6 +522,7 @@ def test_submit_backfeed_retries_then_raises():
 def main():
     test_extraction()
     test_outlinks()
+    test_outlinks_survives_an_unparseable_url_shaped_string()
     test_profile_module_based_page()
     test_tiptap_and_state_escaping()
     test_sitemaps()
