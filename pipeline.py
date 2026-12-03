@@ -131,7 +131,7 @@ USER_AGENT = ("Mozilla/5.0 (X11; Linux i686; rv:124.0) "
               "Gecko/20100101 Firefox/124.0")
 OPERATOR = "Archive Team"
 TRACKER_ID = "deviantart2"
-TRACKER_HOST = "legacy-api.arpa.li"
+TRACKER_HOST = "v1.api.tracker.archiveteam.org"
 # deviantart-grab hands out MULTI_ITEM_SIZE ids per item, NUL-separated, so one
 # WARC covers many deviations. This pipeline accepts that shape.
 MULTI_ITEM_SIZE = 1000

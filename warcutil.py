@@ -57,7 +57,7 @@ try:
 except Exception:
     _WARCIO_VERSION = "?"
 SOFTWARE = "da-archiver/0.6 (warcio/%s)" % _WARCIO_VERSION
-DICTIONARY_API = "https://legacy-api.arpa.li/dictionary"
+DICTIONARY_API = "https://v1.api.tracker.archiveteam.org/dictionary"
 
 
 def sha1_digest(data):
@@ -105,7 +105,7 @@ def fetch_zstd_dict_meta(project, cache_dir=None, log=print):
         return None, None
 
 
-BACKFEED_HOST = "https://legacy-api.arpa.li/backfeed/legacy/"
+BACKFEED_HOST = "https://v1.api.tracker.archiveteam.org/backfeed/legacy/"
 
 
 def submit_backfeed(items, key, log=print, max_batch=1000, max_tries=5):

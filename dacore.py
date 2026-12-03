@@ -1366,7 +1366,7 @@ def extract_outlinks(rec):
     not submit them anywhere itself. ArchiveTeam's real, official `*-grab`
     projects feed outlinks into the URLs project automatically, at archive
     time, via a live backfeed API (`POST
-    https://legacy-api.arpa.li/backfeed/legacy/<key>`, confirmed directly
+    https://v1.api.tracker.archiveteam.org/backfeed/legacy/<key>`, confirmed directly
     from deviantart-grab/reddit-grab/etc.'s own source -- see
     warcutil.submit_backfeed's docstring); `pipeline.py` implements that
     identical mechanism behind an off-by-default operator setting, since
