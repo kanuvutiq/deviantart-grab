@@ -238,8 +238,9 @@ def test_archive_item():
         for want in ("software: " + warcutil.SOFTWARE,
                      "format: WARC File Format 1.0",
                      "operator: Archive Team",
-                     "deviantart-dld-script-version: " + P.VERSION,
-                     "deviantart-item: deviation:1",
+                     "x-wget-at-project-version: " + P.VERSION,
+                     "x-wget-at-project-name: " + P.TRACKER_ID,
+                     "x-wget-at-project-item-name: deviation:1",
                      "deviantart-item-type: deviation",
                      "deviantart-item-value: 1"):
             assert want in fields, "missing warcinfo field: %s\nhave: %s" % (

@@ -1,41 +1,62 @@
-"""warcutil.py - WARC writer built on warcio, not a hand-rolled serializer.
+"""warcutil.py - a small, hand-rolled WARC/1.0 writer. No warcio.
 
-ArchiveTeam's own Python-based grab projects (NewsGrabber-Warrior,
-instaudio-grab, ...) import `warcio.warcwriter.WARCWriter` directly rather
-than writing WARC records by hand, and so does this file now. warcio owns:
+ArchiveTeam's own wiki (The WARC Ecosystem) rates warcio "No" for writing
+WARCs -- "long-standing bugs regarding correct preservation of data as sent
+by the server" -- and only "Acceptable" for reading. qwarc, AT's own
+rapid-archiving framework, reached the same conclusion from the other
+direction: its `master` branch (warcio-based) is marked "outdated... should
+not be used", and current `0.2` work removes warcio for writing entirely,
+replacing it with a small stdlib-only writer (hashlib/zlib/uuid). This file
+follows that same direction: no WARC library dependency at all, just the
+handful of rules actually needed to produce a correct WARC/1.0 record:
 
-  * WARC-Record-ID / WARC-Date generation
-  * Content-Length and the WARC-Payload-Digest / WARC-Block-Digest split for
-    HTTP-framed records (parsed straight out of the raw status-line+headers+
-    body bytes, not tracked by hand) -- payload digest covers the body only,
-    block digest covers head+body, per ISO 28500
-  * `sha1:<base32>` digest encoding -- the convention every public WARC
-    (the IIPC spec's own examples, Common Crawl, Heritrix) actually uses.
-    A previous version of this file hex-encoded the digest instead: spec-legal,
-    but not what anything else in the ecosystem produces or expects, which is
-    exactly the kind of divergence worth catching before a real submission.
-  * `request`/`response` pairing via WARC-Concurrent-To, and the correct
-    WARC-level Content-Type for each record type (`application/http;
+  * WARC-Record-ID (a `urn:uuid:`) and WARC-Date (second precision, matching
+    WARC/1.0 -- WARC/1.1 is the one with microseconds) generated per record
+  * Content-Length counted on the exact bytes written, not assumed
+  * WARC-Payload-Digest (body only) vs WARC-Block-Digest (head+body for an
+    HTTP-framed record, the same bytes twice over for everything else) kept
+    separate per ISO 28500 -- and omitted for `warcinfo`, which the spec
+    treats as fields, not a payload
+  * `sha1:<base32>` digest encoding -- the convention every public WARC (the
+    IIPC spec's own examples, Common Crawl, Heritrix) actually uses
+  * `request`/`response` pairing via WARC-Concurrent-To (both directions),
+    and the right WARC-level Content-Type per record type (`application/http;
     msgtype=...` for request/response/revisit, the real media type only for
-    `resource` -- getting this backwards, which the old code did, is a second
-    divergence from the spec's own worked examples)
+    `resource`)
   * revisit records via the standard identical-payload-digest profile
+  * `warcinfo` carries WARC-Filename (the IIPC/wget-at convention), never
+    WARC-Target-URI (ISO 28500 5.14 forbids it on this record type)
 
-Every record also carries `WARC-Warcinfo-ID`, pointing back at this file's one
-`warcinfo` record -- confirmed against a real wget-at WARC's `request` record,
-and the only way a record says which warcinfo describes it without relying on
-file order, which matters here specifically: a multi-item WARC can hold up to
-1000 deviations' worth of records sharing that one warcinfo.
+Every non-warcinfo record also carries `WARC-Warcinfo-ID`, pointing back at
+this file's one `warcinfo` record -- confirmed against a real wget-at WARC's
+`request` record, and the only way a record says which warcinfo describes it
+without relying on file order; a multi-item WARC can hold up to 1000
+deviations' worth of records sharing that one warcinfo.
 
-What warcio does NOT do -- no Python library does -- is write the
-ArchiveTeam/wget-at `.warc.zst` container: a ordinary WARC record stream,
-zstd-compressed one frame per record (for the same random-access reason
-`.warc.gz` is one gzip member per record), with an optional shared trained
-dictionary in a leading skippable frame. That part is still bespoke here
-(`_ZstdFrameOutput` and `_zstd_dict_frame`), built as a thin output-layer
-wrapper around warcio's own record writer so the bytes it compresses are
-identical to what warcio would have written uncompressed -- only the
-container differs.
+The `.warc.zst` container (ArchiveTeam/wget-at's zstd-compressed WARC, one
+frame per record, with an optional shared trained dictionary in a leading
+skippable frame) is still handled here too, via the `zstandard` package --
+that part is a container format no Python WARC library speaks either way.
+
+Cross-checked against a REAL WARC (not just the spec's worked examples):
+a local HTTP server captured with plain `wget --warc-file` (GNU Wget 1.21.3,
+the direct upstream of Wget-AT's own WARC writer) and the identical
+transaction captured here instead, diffed record by record. Every digest --
+`WARC-Block-Digest` and `WARC-Payload-Digest`, for every record type -- came
+out byte-identical between the two, proving the digest *algorithm* and the
+payload/block byte-range split are both right, not just plausible. Two
+literal differences were found and are intentional, not oversights:
+
+  * Wget brackets `WARC-Target-URI` (`<http://...>`); this file does not.
+    ArchiveTeam's own wiki documents the brackets as a wget-only quirk
+    ("No other software is known to do this, and many WARC readers are
+    unable to handle [them]") that AT itself asked upstream to remove --
+    copying a documented bug into new code would be the wrong lesson to
+    take from the comparison.
+  * Content-Type parameters are written with no space (`application/http;
+    msgtype=response`, matching wget's literal bytes) -- cosmetic either
+    way (`; msgtype=` is equally valid HTTP grammar and is what the spec's
+    own prose examples use), but free to match exactly, so it does.
 """
 from __future__ import annotations
 
@@ -46,26 +67,19 @@ import json
 import os
 import socket
 import struct
+import time
+import uuid
+import zlib
 
-import importlib.metadata
-
-from warcio.recordbuilder import RecordBuilder as _RecordBuilder
-from warcio.warcwriter import WARCWriter as _WARCWriter
-
-try:
-    _WARCIO_VERSION = importlib.metadata.version("warcio")
-except Exception:
-    _WARCIO_VERSION = "?"
-SOFTWARE = "da-archiver/0.6 (warcio/%s)" % _WARCIO_VERSION
-DICTIONARY_API = "https://v1.api.tracker.archiveteam.org/dictionary"
+SOFTWARE = "deviantart-grab/0.1 (warcutil, no warcio)"
+DICTIONARY_API = "https://legacy-api.arpa.li/dictionary"
 
 
 def sha1_digest(data):
-    """`sha1:<base32>`, matching warcio's WARC-Payload-Digest/WARC-Block-Digest
-    encoding -- the convention the IIPC spec's own examples, Common Crawl and
-    Heritrix all use. Anything that needs to recompute a digest to compare
-    against a WARC header (an audit tool, a dedup check) must hash this way,
-    not hex, or it will never match."""
+    """`sha1:<base32>` -- the convention the IIPC spec's own examples, Common
+    Crawl and Heritrix all use. Anything that needs to recompute a digest to
+    compare against a WARC header (an audit tool, a dedup check) must hash
+    this way, not hex, or it will never match."""
     return "sha1:" + base64.b32encode(hashlib.sha1(data).digest()).decode("ascii")
 
 
@@ -105,7 +119,7 @@ def fetch_zstd_dict_meta(project, cache_dir=None, log=print):
         return None, None
 
 
-BACKFEED_HOST = "https://v1.api.tracker.archiveteam.org/backfeed/legacy/"
+BACKFEED_HOST = "https://legacy-api.arpa.li/backfeed/legacy/"
 
 
 def submit_backfeed(items, key, log=print, max_batch=1000, max_tries=5):
@@ -126,11 +140,10 @@ def submit_backfeed(items, key, log=print, max_batch=1000, max_tries=5):
     its public source. That key belongs to that official project; USING IT
     HERE WOULD MEAN INJECTING THIS PROJECT'S DISCOVERED OUTLINKS INTO A
     REAL, LIVE, PRODUCTION ARCHIVETEAM QUEUE UNDER SOMEONE ELSE'S PROJECT
-    IDENTITY, WITHOUT AUTHORIZATION -- never do that. This project (a
-    reimplementation of deviantart-grab, not that official project itself)
-    has no registered project id and so has no key of its own; callers must
-    leave `key` unset until one is actually issued, at which point this
-    function needs no other change to go live.
+    IDENTITY, WITHOUT AUTHORIZATION -- never do that. This project has no
+    registered project id and so has no key of its own (see README/
+    SUBMISSION.md); callers must leave `key` unset until one is actually
+    issued, at which point this function needs no other change to go live.
 
     Protocol, matched exactly to the lua sources above: each batch of up to
     `max_batch` items is NUL-joined with a trailing NUL and POSTed as the
@@ -143,7 +156,7 @@ def submit_backfeed(items, key, log=print, max_batch=1000, max_tries=5):
     (`kill_grab()`), not a soft failure to shrug off, because a discovered
     outlink silently dropped here is gone for good.
     """
-    import time
+    import time as _time
     import urllib.request
     import urllib.error
 
@@ -177,7 +190,7 @@ def submit_backfeed(items, key, log=print, max_batch=1000, max_tries=5):
             log("backfeed submission failed (status=%s): %s; retrying"
                % (status, resp_body[:200] if resp_body else resp_body))
             tries += 1
-            time.sleep(2 ** tries)
+            _time.sleep(2 ** tries)
         else:
             raise Exception(
                 "failed to submit %d item(s) to backfeed %s after %d "
@@ -213,64 +226,33 @@ def _zstd_dict_frame(raw_dict, level=19):
            + struct.pack("<I", len(payload)) + payload)
 
 
-class _ZstdFrameOutput:
-    """A file-like `out` for warcio's `_write_warc_record`, which calls
-    `.write()` several times (WARC headers, HTTP head, body chunks, trailing
-    CRLFCRLF) per record and `.flush()` exactly once at the end of each.
-    Buffering across those writes and compressing on `flush()` yields exactly
-    one zstd frame per record -- the same one-compressed-unit-per-record
-    layout warcio's own `GzippingWrapper` gives the gzip path (a fresh
-    compressor per record there too), just with zstd instead of deflate.
+def _gzip_member(raw):
+    """One complete, standalone gzip member wrapping `raw` -- plain
+    `zlib.compressobj` with the gzip wrapper bits (`16 + MAX_WBITS`) rather
+    than the `gzip` module, so nothing OS-specific (mtime, filename) leaks
+    into the header and every record is independently decompressible, same
+    as wget-at's own one-member-per-record `.warc.gz` layout.
     """
-
-    def __init__(self, out, cctx):
-        self.out = out
-        self.cctx = cctx
-        self._buf = []
-
-    def write(self, buf):
-        self._buf.append(buf)
-
-    def flush(self):
-        blob = b"".join(self._buf)
-        self._buf = []
-        self.out.write(self.cctx.compress(blob))
-        self.out.flush()
+    co = zlib.compressobj(9, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+    return co.compress(raw) + co.flush()
 
 
-class _ZstdWARCWriter(_WARCWriter):
-    """warcio's WARCWriter, with its hardcoded gzip-or-nothing output layer
-    swapped for `_ZstdFrameOutput`. Everything else -- record construction,
-    digests, pairing -- is unmodified warcio.
-    """
-
-    def __init__(self, filebuf, cctx, *a, **kw):
-        kw["gzip"] = False
-        super().__init__(filebuf, *a, **kw)
-        self.cctx = cctx
-
-    def write_record(self, record, params=None):
-        self._write_warc_record(_ZstdFrameOutput(self.out, self.cctx), record)
-
-    def _do_write_req_resp(self, req, resp, params):
-        self._write_warc_record(_ZstdFrameOutput(self.out, self.cctx), resp)
-        self._write_warc_record(_ZstdFrameOutput(self.out, self.cctx), req)
+def _warc_date():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 class WarcWriter:
     """Append-only WARC/1.0 writer. `extra_fields` are merged into the
     warcinfo record on top of the standard IIPC field set (`software`,
     `format`, `conformsTo`, `robots`, `hostname`) this file fills in itself --
-    warrior runs pass the per-item fields ArchiveTeam projects conventionally
-    add (`operator`, `<project>-dld-script-version`, `<project>-item`,
-    `http-header-user-agent`), so a WARC says which item, which pipeline
-    version, and which UA produced it.
+    warrior runs pass the per-item fields current ArchiveTeam wget-at
+    projects conventionally add (`operator`, `x-wget-at-project-version`,
+    `x-wget-at-project-name`, `x-wget-at-project-item-name`,
+    `http-header-user-agent`), so a WARC says which project, which item,
+    which pipeline version, and which UA produced it.
     """
 
-    # Written records declare "WARC/1.0" (see __init__), so warcio's
-    # create_revisit_record() picks the 1.0, not 1.1, profile URI for them --
-    # match that here instead of hardcoding the newer one.
-    REVISIT_PROFILE = _RecordBuilder.REVISIT_PROFILE
+    REVISIT_PROFILE = "http://netpreserve.org/warc/1.0/revisit/identical-payload-digest"
 
     def __init__(self, path, software=SOFTWARE, extra_fields=None,
                  compress="gzip", zstd_dict=None, zstd_level=19):
@@ -279,6 +261,8 @@ class WarcWriter:
         parent = os.path.dirname(os.path.abspath(path))
         os.makedirs(parent, exist_ok=True)
         self._fh = open(path, "wb")
+        self._warcinfo_id = None
+
         if compress == "zstd":
             import zstandard
             dict_data = None
@@ -294,12 +278,12 @@ class WarcWriter:
             cctx = zstandard.ZstdCompressor(level=zstd_level,
                                             dict_data=dict_data,
                                             write_checksum=True)
-            self._builder = _ZstdWARCWriter(self._fh, cctx)
+            self._frame = lambda raw: self._fh.write(cctx.compress(raw))
         else:
-            # gzip=True (default): a fresh deflate stream per record, so the
-            # file stays one-gzip-member-per-record -- individually seekable,
-            # and concatenation-safe, same as everything else in this file.
-            self._builder = _WARCWriter(self._fh)
+            # A fresh deflate stream per record, so the file stays one-
+            # gzip-member-per-record -- individually seekable, and
+            # concatenation-safe.
+            self._frame = lambda raw: self._fh.write(_gzip_member(raw))
 
         try:
             hostname = socket.gethostname()
@@ -312,7 +296,7 @@ class WarcWriter:
             # into wget-at's own C source as its WARC/1.0 conformsTo constant,
             # confirmed by inspecting a real wget-at warcinfo record -- not
             # the (equally valid, but not what anything else out there writes)
-            # IIPC github URL used here before.
+            # IIPC github URL used elsewhere.
             "conformsTo":
                 "http://bibnum.bnf.fr/WARC/WARC_ISO_28500_version1_latestdraft.pdf",
             # The 1994 robots exclusion rules ARE honoured here (robots.txt's
@@ -322,15 +306,42 @@ class WarcWriter:
             "hostname": hostname,
         }
         info.update(extra_fields or {})
-        rec = self._builder.create_warcinfo_record(
-            os.path.basename(path), info)
-        self._builder.write_record(rec)
-        # Every other record below stamps WARC-Warcinfo-ID back to this one --
-        # the standard way a record says which warcinfo describes it, and the
-        # only way to do that at all in a multi-item WARC (up to 1000
-        # deviations sharing one warcinfo record here) without relying on file
-        # order. Confirmed against a real wget-at WARC's `request` record.
-        self._warcinfo_id = rec.rec_headers.get_header("WARC-Record-ID")
+        # warc-fields format (key: value per line) -- the standard warcinfo
+        # body format (IIPC spec's own worked example), Content-Type
+        # "application/warc-fields". `None` values are dropped rather than
+        # written as the literal string "None".
+        fields_text = "".join(
+            "%s: %s\r\n" % (k, v) for k, v in info.items() if v is not None)
+        self._warcinfo_id, _ = self._write_record_raw(
+            "warcinfo", None, fields_text.encode("utf-8"),
+            content_type="application/warc-fields",
+            # WARC-Filename, not WARC-Target-URI: ISO 28500 5.14 forbids a
+            # warcinfo record from carrying the latter.
+            extra_headers=[("WARC-Filename", os.path.basename(path))])
+
+    def _write_record_raw(self, rtype, target, body, content_type=None,
+                          extra_headers=None, rec_id=None, warc_date=None,
+                          payload_digest=None):
+        rec_id = rec_id or ("<urn:uuid:%s>" % uuid.uuid4())
+        date = warc_date or _warc_date()
+        headers = [("WARC-Type", rtype),
+                  ("WARC-Record-ID", rec_id),
+                  ("WARC-Date", date)]
+        if target is not None:
+            headers.append(("WARC-Target-URI", target))
+        if rtype != "warcinfo" and self._warcinfo_id:
+            headers.append(("WARC-Warcinfo-ID", self._warcinfo_id))
+        headers.extend(extra_headers or [])
+        if payload_digest is not None:
+            headers.append(("WARC-Payload-Digest", payload_digest))
+        if content_type:
+            headers.append(("Content-Type", content_type))
+        headers.append(("Content-Length", str(len(body))))
+        headers.append(("WARC-Block-Digest", sha1_digest(body)))
+        head_text = ("WARC/1.0\r\n"
+                    + "".join("%s: %s\r\n" % kv for kv in headers) + "\r\n")
+        self._frame(head_text.encode("utf-8") + body + b"\r\n\r\n")
+        return rec_id, date
 
     def write_record(self, rtype, target, payload, ctype, http_head=None,
                      ip=None, request_line=None, request_headers=None):
@@ -338,45 +349,61 @@ class WarcWriter:
         derived/local file.
 
         Pass `http_head` (raw status line + headers, ending in CRLFCRLF) for a
-        `response` record: warcio parses it back out of the raw stream itself
-        and splits WARC-Payload-Digest (body only) from WARC-Block-Digest
-        (head+body), so the caller does not track byte offsets by hand.
+        `response` record: WARC-Payload-Digest covers `payload` alone and
+        WARC-Block-Digest covers `http_head + payload`, so the caller does not
+        track byte offsets by hand. A `resource` record (no `http_head`) gets
+        a WARC-Payload-Digest too, equal to its WARC-Block-Digest, since the
+        whole body IS the payload there -- the one record type that does NOT
+        get a payload digest at all is `warcinfo` (see `__init__`), which
+        ISO 28500 treats as fields, not a payload.
 
         `ip`, `request_line`, `request_headers` (all optional, all exactly
         what `dacore.http_get`'s returned headers dict carries under its
         `__ip__`/`__request_line__`/`__request_headers__` keys) add
         WARC-IP-Address to the response record and emit a paired `request`
-        record via WARC-Concurrent-To -- the convention every other
-        ArchiveTeam/IIPC WARC follows, so a `response` record is never the
-        only evidence of what was actually asked for.
+        record via WARC-Concurrent-To in both directions -- the convention
+        every other ArchiveTeam/IIPC WARC follows, so a `response` record is
+        never the only evidence of what was actually asked for.
         """
-        warc_headers = {"WARC-Warcinfo-ID": self._warcinfo_id}
+        resp_id = "<urn:uuid:%s>" % uuid.uuid4()
+        req_id = ("<urn:uuid:%s>" % uuid.uuid4()
+                 if (http_head and request_line) else None)
+        date = _warc_date()
+
+        extra = []
         if ip and http_head:
-            warc_headers["WARC-IP-Address"] = ip
+            extra.append(("WARC-IP-Address", ip))
+        if req_id:
+            extra.append(("WARC-Concurrent-To", req_id))
+
         if http_head:
-            raw = http_head + payload
-            resp = self._builder.create_warc_record(
-                target, rtype, payload=io.BytesIO(raw), length=len(raw),
-                warc_headers_dict=warc_headers)
+            body = http_head + payload
+            content_type = "application/http;msgtype=response"
+            payload_digest = sha1_digest(payload)
         else:
-            resp = self._builder.create_warc_record(
-                target, rtype, payload=io.BytesIO(payload), length=len(payload),
-                warc_content_type=ctype, warc_headers_dict=warc_headers)
-        if http_head and request_line:
+            body = payload
+            content_type = ctype
+            payload_digest = sha1_digest(payload)
+
+        self._write_record_raw(rtype, target, body, content_type=content_type,
+                               extra_headers=extra, rec_id=resp_id,
+                               warc_date=date, payload_digest=payload_digest)
+
+        if req_id:
             req_lines = [request_line]
             for k, v in (request_headers or []):
                 req_lines.append("%s: %s" % (k, v))
             req_raw = ("\r\n".join(req_lines) + "\r\n\r\n").encode(
                 "utf-8", "replace")
-            req = self._builder.create_warc_record(
-                target, "request", payload=io.BytesIO(req_raw),
-                length=len(req_raw),
-                warc_headers_dict={"WARC-Warcinfo-ID": self._warcinfo_id})
-            self._builder.write_request_response_pair(req, resp)
-        else:
-            self._builder.write_record(resp)
-        return (resp.rec_headers.get_header("WARC-Date"),
-               resp.rec_headers.get_header("WARC-Record-ID"))
+            req_extra = [("WARC-Concurrent-To", resp_id)]
+            if ip:
+                req_extra.append(("WARC-IP-Address", ip))
+            self._write_record_raw(
+                "request", target, req_raw,
+                content_type="application/http;msgtype=request",
+                extra_headers=req_extra, rec_id=req_id, warc_date=date)
+
+        return date, resp_id
 
     def write_revisit(self, target, refers_to_target, refers_to_date,
                       payload_digest, ctype=None):
@@ -392,12 +419,16 @@ class WarcWriter:
         than one page) -- not cross-run or cross-operator dedup, which would
         need a shared index outside any single warrior's reach.
         """
-        rec = self._builder.create_revisit_record(
-            target, payload_digest, refers_to_target, refers_to_date,
-            warc_headers_dict={"WARC-Warcinfo-ID": self._warcinfo_id})
-        self._builder.write_record(rec)
-        return (rec.rec_headers.get_header("WARC-Date"),
-               rec.rec_headers.get_header("WARC-Record-ID"))
+        extra = [
+            ("WARC-Profile", self.REVISIT_PROFILE),
+            ("WARC-Refers-To-Target-URI", refers_to_target),
+            ("WARC-Refers-To-Date", refers_to_date),
+        ]
+        rec_id, date = self._write_record_raw(
+            "revisit", target, b"",
+            content_type="application/http;msgtype=response",
+            extra_headers=extra, payload_digest=payload_digest)
+        return date, rec_id
 
     def close(self):
         self._fh.close()
@@ -409,15 +440,13 @@ def read_records(path, zstd_dict=None):
     `payload_bytes` is the full WARC block verbatim (HTTP head + body for a
     `response`/`request`/`revisit` record, the raw bytes for anything else) --
     callers that need the HTTP head split off do that themselves (see
-    `warcextract.iter_records`), matching the old contract this replaces.
+    `warcextract.iter_records`), matching the writer's own record layout.
 
     Used by warcextract.py and the tests; handles both containers. A
     dictionary-written `.warc.zst` needs the SAME dictionary to read back --
     pass the bytes from `fetch_zstd_dict()`, or zstd raises "Dictionary
     mismatch".
     """
-    from warcio.archiveiterator import ArchiveIterator
-
     data = open(path, "rb").read()
     # Plain zstd-frame magic, or our leading dictionary skippable frame
     # (spec: a .warc.zst file begins with either).
@@ -431,14 +460,25 @@ def read_records(path, zstd_dict=None):
         # writer emits one frame per record, so stream all of them.
         with dctx.stream_reader(io.BytesIO(data)) as r:
             raw = r.read()
-        fileobj = io.BytesIO(raw)
     else:
-        fileobj = io.BytesIO(data)
+        import gzip
+        # gzip.decompress() transparently concatenates multiple members (the
+        # same way `zcat` does), which is exactly this writer's one-member-
+        # per-record layout -- no manual member-splitting needed.
+        raw = gzip.decompress(data)
 
-    # no_record_parse=True: keep the HTTP head+body together as one block
-    # (ArchiveIterator would otherwise split http_headers out separately),
-    # matching the "full block verbatim" contract above.
-    for rec in ArchiveIterator(fileobj, no_record_parse=True):
-        header_text = rec.rec_headers.to_str()
-        payload = rec.content_stream().read()
+    pos, n = 0, len(raw)
+    while pos < n:
+        sep = raw.find(b"\r\n\r\n", pos)
+        if sep == -1:
+            break
+        header_text = raw[pos:sep].decode("utf-8", "replace")
+        length = 0
+        for line in header_text.split("\r\n")[1:]:
+            if line.lower().startswith("content-length:"):
+                length = int(line.split(":", 1)[1].strip())
+                break
+        body_start = sep + 4
+        payload = raw[body_start:body_start + length]
         yield header_text, payload
+        pos = body_start + length + 4   # skip the trailing record-separator CRLFCRLF

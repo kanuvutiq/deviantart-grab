@@ -177,10 +177,9 @@ def test_sitemaps():
 
 def test_warc():
     # `resource`, not `response`: these bytes carry no HTTP status line, and
-    # warcio (correctly) refuses to label unframed bytes as a `response`
-    # record -- that record type's Content-Type is `application/http`, and
-    # trying to auto-parse HTTP headers out of raw HTML raises, exactly as it
-    # should for a real captured-but-mislabeled transaction.
+    # a `response` record's Content-Type is `application/http` -- labelling
+    # unframed bytes that way would be a lie about what was actually
+    # captured, exactly the kind of mislabeling this writer refuses to do.
     tmp = tempfile.mkdtemp()
     path = os.path.join(tmp, "t.warc.gz")
     w = WarcWriter(path)

@@ -4,10 +4,11 @@
 Pillow
 numpy
 
-# The WARC library other ArchiveTeam Python pipelines (NewsGrabber-Warrior,
-# instaudio-grab) import directly, rather than hand-rolling record framing.
-# Not part of grab-base-df's own requirements.txt, so it needs declaring here.
-warcio
+# warcutil.py is a hand-rolled WARC/1.0 writer with no WARC-library
+# dependency: ArchiveTeam's own wiki rates warcio "No" for writing WARCs
+# (long-standing data-preservation bugs), and qwarc -- AT's own rapid-
+# archiving framework -- has been removing it from its writer for the same
+# reason. Nothing to declare here for WARC writing/reading.
 
 # zstandard is already provided by grab-base-df; listed here too only so
 # `pip install -r requirements.txt` is sufficient for local/non-Docker use

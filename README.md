@@ -146,7 +146,7 @@ python3 -c "import sysconfig,shutil; p=sysconfig.get_paths()['purelib']; \
 ## Tests
 
 ```
-pip install pillow numpy zstandard warcio
+pip install pillow numpy zstandard
 python3 tests/test_core.py tests/test_extract.py tests/test_warc_windows.py \
         tests/test_tiling.py tests/test_pipeline.py
 python3 tests/test_integration.py /path/to/a/saved/deviation/page.html
@@ -169,19 +169,25 @@ content). Fixed with a `try/except`, with a regression test
 
 ## WARC output
 
-Records are written with [`warcio`](https://github.com/webrecorder/warcio) —
-the same library ArchiveTeam's other Python-based warrior pipelines
-(`NewsGrabber-Warrior`, `instaudio-grab`) import — not a hand-rolled
-serializer. That gets digest encoding (`sha1:<base32>`, matching the IIPC
-spec's own examples, Common Crawl and Heritrix), the `response`/`request`
-pairing via `WARC-Concurrent-To` with `WARC-IP-Address` set, and the
-`application/http; msgtype=...` vs real-media-type `Content-Type` distinction
-for free, cross-checked with `warcio`'s own `check`/`index` CLI rather than
-only this project's own reader. The one piece no Python library provides —
-ArchiveTeam's `.warc.zst` container, zstd with a shared-dictionary skippable
-frame, one frame per record — is still bespoke, built as a thin wrapper
-around `warcio`'s own record writer so the bytes it compresses are identical
-to what `warcio` would write uncompressed.
+Records are written by a small, hand-rolled WARC/1.0 writer
+(`warcutil.py`) with no WARC-library dependency at all. ArchiveTeam's own
+wiki ("The WARC Ecosystem") rates `warcio` "No" for writing WARCs —
+"long-standing bugs regarding correct preservation of data as sent by the
+server" — and only "Acceptable" for reading; `qwarc`, AT's own
+rapid-archiving framework, reached the same conclusion from the other
+direction (its `warcio`-based `master` branch is marked "outdated... should
+not be used", and current work removes `warcio` from its writer for the
+same reason). This project follows that same direction: digest encoding
+(`sha1:<base32>`, matching the IIPC spec's own examples, Common Crawl and
+Heritrix), `response`/`request` pairing via `WARC-Concurrent-To` (both
+directions) with `WARC-IP-Address` set, and the `application/http;
+msgtype=...` vs real-media-type `Content-Type` distinction are all done by
+hand in `warcutil.py`, verified by this project's own test suite
+(`tests/test_warc_windows.py`) rather than a third-party library's CLI.
+ArchiveTeam's `.warc.zst` container (zstd with a shared-dictionary
+skippable frame, one frame per record) is handled the same way it always
+was — no Python WARC library writes that container either way, so nothing
+changed there.
 
 ## Other problems
 

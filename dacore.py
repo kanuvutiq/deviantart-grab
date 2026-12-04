@@ -48,8 +48,8 @@ class DAError(Exception):
 def _sha1_warc_digest(data):
     """A later `revisit` record's `payload_digest` (tracked in `warc_targets`,
     independent of the WARC itself) must be computed exactly the way
-    warcutil.WarcWriter (via warcio) encodes WARC-Payload-Digest, or it will
-    never match the original record's -- see warcutil.sha1_digest."""
+    warcutil.WarcWriter encodes WARC-Payload-Digest, or it will never match
+    the original record's -- see warcutil.sha1_digest."""
     import warcutil
     return warcutil.sha1_digest(data)
 
@@ -1366,7 +1366,7 @@ def extract_outlinks(rec):
     not submit them anywhere itself. ArchiveTeam's real, official `*-grab`
     projects feed outlinks into the URLs project automatically, at archive
     time, via a live backfeed API (`POST
-    https://v1.api.tracker.archiveteam.org/backfeed/legacy/<key>`, confirmed directly
+    https://legacy-api.arpa.li/backfeed/legacy/<key>`, confirmed directly
     from deviantart-grab/reddit-grab/etc.'s own source -- see
     warcutil.submit_backfeed's docstring); `pipeline.py` implements that
     identical mechanism behind an off-by-default operator setting, since

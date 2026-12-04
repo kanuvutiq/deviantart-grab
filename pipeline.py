@@ -131,7 +131,7 @@ USER_AGENT = ("Mozilla/5.0 (X11; Linux i686; rv:124.0) "
               "Gecko/20100101 Firefox/124.0")
 OPERATOR = "Archive Team"
 TRACKER_ID = "deviantart2"
-TRACKER_HOST = "v1.api.tracker.archiveteam.org"
+TRACKER_HOST = "legacy-api.arpa.li"
 # deviantart-grab hands out MULTI_ITEM_SIZE ids per item, NUL-separated, so one
 # WARC covers many deviations. This pipeline accepts that shape.
 MULTI_ITEM_SIZE = 1000
@@ -374,10 +374,11 @@ class ArchiveItem(SimpleTask):
                           extra_fields={
                               "operator": OPERATOR,
                               "http-header-user-agent": USER_AGENT,
-                              "deviantart-dld-script-version": VERSION,
-                              "deviantart-item":
+                              "x-wget-at-project-version": VERSION,
+                              "x-wget-at-project-name": TRACKER_ID,
+                              "x-wget-at-project-item-name":
                                   item["item_name"].replace("\0", " ")[:200],
-                              "deviantart-item-count": str(item["item_count"]),
+                              "x-wget-at-project-item-count": str(item["item_count"]),
                               "deviantart-item-type": item["item_type"],
                               "deviantart-item-value": item["item_value"],
                               "archiver": SOFTWARE,
