@@ -13,6 +13,17 @@ pip install --no-cache-dir -r requirements.txt
 # sitecustomize.py (only the FIRST one found on sys.path is ever imported --
 # base images commonly already ship one for unrelated reasons, which silently
 # shadows a second one with no error).
-SITE_PACKAGES="$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
-cp _da_archiver_compat.py "$SITE_PACKAGES/_da_archiver_compat.py"
-echo "import _da_archiver_compat" > "$SITE_PACKAGES/_da_archiver_compat.pth"
+# Only needed on Python 3.10+ (grab-base uses Python 3.9, where collections.MutableMapping
+# still exists). Pick purelib if writable, else user site-packages so non-root runs succeed.
+if python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"; then
+  SITE_PACKAGES="$(python3 -c 'import os, site, sysconfig
+p = sysconfig.get_paths()["purelib"]
+if not os.access(p, os.W_OK):
+    p = site.getusersitepackages()
+    os.makedirs(p, exist_ok=True)
+print(p)')"
+  if [ -w "$SITE_PACKAGES" ]; then
+    cp _da_archiver_compat.py "$SITE_PACKAGES/_da_archiver_compat.py"
+    echo "import _da_archiver_compat" > "$SITE_PACKAGES/_da_archiver_compat.pth"
+  fi
+fi

@@ -134,10 +134,21 @@ def install_stub():
     sys.modules["seesaw.project"].Project = Project
     t = sys.modules["seesaw.task"]
     t.SimpleTask, t.LimitConcurrent, t.Task = SimpleTask, LimitConcurrent, Task
+    class ExternalProcess(Task):
+        def __init__(self, name, args, max_tries=1, accept_on_exit_code=None,
+                     retry_on_exit_code=None, env=None):
+            Task.__init__(self)
+            self.name = name
+            self.args = args
+            self.max_tries = max_tries
+            self.accept_on_exit_code = accept_on_exit_code or [0]
+            self.retry_on_exit_code = retry_on_exit_code
+            self.env = env
+    sys.modules["seesaw.externalprocess"].ExternalProcess = ExternalProcess
     tr = sys.modules["seesaw.tracker"]
     for fn in ("GetItemFromTracker", "PrepareStatsForTracker",
                "UploadWithTracker"):
-        setattr(tr, fn, _tracker_stub)
+        setattr(tr, fn, _TrackerTask)
     # Must be a CLASS: pipeline.py subclasses it as MaybeSendDoneToTracker
     tr.SendDoneToTracker = _TrackerTask
     return seesaw
@@ -148,7 +159,10 @@ install_stub()
 # (--concurrent N NICK sets it); supply it so the module can be imported here.
 import builtins                                            # noqa: E402
 builtins.downloader = "test-nick"
-import pipeline as P                                      # noqa: E402
+import time as _time
+import pipeline as P
+P.ZstdDict.created = _time.time()
+P.DELAY = 0.0                                      # noqa: E402
 import dacore                                             # noqa: E402
 import warcutil                                            # noqa: E402
 
@@ -222,7 +236,7 @@ def test_archive_item():
     }
     try:
         item = _fake_item(tmp)
-        P.ArchiveItem().process(item)
+        P.run_archive_item(item)
         base = item["warc_file_base"]
         warc_path = os.path.join(item["item_dir"], base + ".warc." + P.WARC_EXT)
         data_path = os.path.join(item["item_dir"], base + "_data.txt")
@@ -259,25 +273,22 @@ def test_archive_item():
         # set (from TRACKER_ID/ZSTD_DICT_ID); override with fixed values here
         # only so the filename assertion below doesn't depend on whichever
         # dictionary happens to be live when this test runs.
-        item["dict_project"] = "deviantart"
-        item["dict_id"] = "1714742119"
         P.MoveFiles().process(item)
-        promoted = [f for f in os.listdir(tmp) if f.endswith(".warc." + P.WARC_EXT)]
+        promoted = [f for f in os.listdir(tmp) if f.endswith(".warc.gz")]
         assert promoted, os.listdir(tmp)
-        assert "deviantart.1714742119.warc." + P.WARC_EXT in promoted[0], promoted
-        assert os.path.exists(os.path.join(tmp, base + "_data.txt"))
+        assert os.path.exists(item["upload_warc_path"])
+        assert not os.path.exists(os.path.join(tmp, base + "_data.txt"))
         assert not os.path.exists(item["item_dir"])
 
-        # a page with nothing archivable must raise, not silently succeed
+        # a page with nothing archivable marks bad-items for tracker retry cleanly
         dacore.archive_url = lambda *a, **kw: {"images": [], "html_path": None,
                                                "comments": [], "journal": None,
                                                "profile": None}
         item2 = _fake_item(tmp, "deviation:2")
-        try:
-            P.ArchiveItem().process(item2)
-            raise AssertionError("empty page did not raise")
-        except Exception as exc:
-            assert "nothing archivable" in str(exc)
+        P.run_archive_item(item2)
+        assert item2["bad_items"] == ["deviation:2"]
+        P.SetBadUrls().process(item2)
+        assert item2["item_name"] == ""
     finally:
         dacore.archive_url = real
         shutil.rmtree(tmp, ignore_errors=True)
@@ -303,7 +314,7 @@ def test_archive_item_submits_backfeed_when_key_configured():
     try:
         item = _fake_item(tmp, "deviation:10")
         P.URLS_BACKFEED_KEY = None
-        P.ArchiveItem().process(item)
+        P.run_archive_item(item)
         assert calls == []   # unset by default -> never called
 
         dacore.archive_url = lambda url, d, warc=None, verify=False, log=print, delay=0.0, seen_images=None: {
@@ -313,7 +324,7 @@ def test_archive_item_submits_backfeed_when_key_configured():
         }
         item2 = _fake_item(tmp, "deviation:11")
         P.URLS_BACKFEED_KEY = "urls-testkey123"
-        P.ArchiveItem().process(item2)
+        P.run_archive_item(item2)
         assert len(calls) == 1
         items, key = calls[0]
         assert key == "urls-testkey123"
@@ -375,7 +386,7 @@ def test_multi_item():
     dacore.archive_url = fake
     P.DELAY = 0.0
     try:
-        P.ArchiveItem().process(item)
+        P.run_archive_item(item)
     finally:
         dacore.archive_url = real
     assert len(calls) == 5, calls
@@ -410,11 +421,10 @@ def test_multi_item():
     dacore.archive_url = lambda *a, **kw: (_ for _ in ()).throw(
         dacore.DAError("HTTP 403 for all"))
     try:
-        try:
-            P.ArchiveItem().process(item2)
-            raise AssertionError("all-failed multi-item did not raise")
-        except Exception as exc:
-            assert "all 2 sub-item(s) failed" in str(exc), exc
+        P.run_archive_item(item2)
+        assert item2["bad_items"] == ["deviation:1", "deviation:2"]
+        P.SetBadUrls().process(item2)
+        assert item2["item_name"] == ""
     finally:
         dacore.archive_url = real
     print("test_pipeline: 1000-item multi-item shape, per-sub-item failure "
@@ -453,7 +463,7 @@ def test_waf_circuit_breaker():
     saved_delay, saved_waf = P.DELAY, P.WAF_ABORT
     P.DELAY, P.WAF_ABORT = 0.0, 3
     try:
-        P.ArchiveItem().process(item)
+        P.run_archive_item(item)
     finally:
         dacore.archive_url = real
         P.DELAY, P.WAF_ABORT = saved_delay, saved_waf
@@ -601,16 +611,44 @@ def test_pipeline_shape():
     # of them (GetItemFromTracker, PrepareStatsForTracker, UploadWithTracker
     # inside LimitConcurrent, MaybeSendDoneToTracker)
     assert names.count("tracker-stub") == 4, names
+    assert names.index("CheckIntegrity") == names.index("SetBadUrls") + 1, names
     assert names.index("SetBadUrls") < len(names) - 1 - names[::-1].index(
         "tracker-stub"), names
     assert names[-1] == "tracker-stub", \
         "pipeline must end with MaybeSendDoneToTracker"
     assert isinstance(P.pipeline.tasks[-1], P.MaybeSendDoneToTracker)
-    assert len(P.pipeline.tasks) == 10, (len(P.pipeline.tasks), names)
+    assert len(P.pipeline.tasks) == 11, (len(P.pipeline.tasks), names)
     assert P.project.title == "DeviantArt"
     assert P.VERSION and re.match(r"^\d{8}\.\d+$", P.VERSION), P.VERSION
     print("test_pipeline: %d canonical stages %s" % (len(P.pipeline.tasks),
                                                      " -> ".join(names)))
+
+
+
+
+def test_at_compliance_extras():
+    ai = P.ArchiveItem()
+    assert isinstance(ai, P.ExternalProcess)
+    assert "--worker" in ai.args
+    upload_tasks = [
+        (t.task if isinstance(t, LimitConcurrent) else t)
+        for t in P.pipeline.tasks
+        if isinstance((t.task if isinstance(t, LimitConcurrent) else t), _TrackerTask)
+        and "files" in (t.task if isinstance(t, LimitConcurrent) else t).kwargs
+    ]
+    assert len(upload_tasks) == 1 and len(upload_tasks[0].kwargs["files"]) == 1
+    tmp = tempfile.mkdtemp()
+    try:
+        warc_path = os.path.join(tmp, "ok.warc.gz")
+        w = warcutil.WarcWriter(warc_path, compress="gzip")
+        w.write_record("response", "https://example.com/", b"ok", "text/plain",
+                       http_head=b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        w.close()
+        it = _Item(item_name="x", warc_path=warc_path, item_dir=tmp, warc_file_base="ok", warc_ext="gz")
+        P.CheckIntegrity().process(it)
+    finally:
+        shutil.rmtree(tmp)
+    print("test_pipeline: ExternalProcess, 1-file UploadWithTracker, and CheckIntegrity verified")
 
 
 def main():
@@ -626,6 +664,7 @@ def main():
     test_multi_item_url()
     test_fallback_ladder_is_wired_in()
     test_pipeline_shape()
+    test_at_compliance_extras()
     print("test_pipeline: all passed")
 
 
