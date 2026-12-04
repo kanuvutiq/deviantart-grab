@@ -108,6 +108,13 @@ def rebuild(path, out, zstd_dict=None, target=None):
     by_base = {}   # base_uri -> {(x, y): [body, ...]}
     sizes = {}     # base_uri -> (canvas_w, canvas_h)
     for _, h, p, _ in iter_records(path, zstd_dict=zstd_dict):
+        # A real capture pairs every window `response` with a `request`
+        # record sharing the SAME WARC-Target-URI (WARC-Concurrent-To) -- a
+        # real WARC, not just the synthetic fixtures, needs this filter or
+        # the request's raw header-text payload gets grouped in as if it
+        # were a second, differing copy of the image bytes at that window.
+        if h.get("WARC-Type") != "response":
+            continue
         uri = h.get("WARC-Target-URI") or ""
         m = CROP_RE.search(uri)
         if not m:
@@ -173,6 +180,12 @@ def main(argv=None):
         ok = True
         by_target = {}
         for _, h, p, _ in records:
+            # Exclude `request` records: they share their response's
+            # WARC-Target-URI (WARC-Concurrent-To pairing), so without this
+            # filter a lookup here could return the raw HTTP request text
+            # instead of the actual captured content.
+            if h.get("WARC-Type") == "request":
+                continue
             by_target.setdefault(h.get("WARC-Target-URI"), []).append((h, p))
         all_recs = [(h.get("WARC-Target-URI"), h, p) for _, h, p, _ in records]
 
@@ -204,7 +217,8 @@ def main(argv=None):
             base = img["base_uri"]
             if img.get("route") == "download":
                 hits = [(h, p) for t, h, p in all_recs
-                       if (t or "").startswith(base + "?token=")]
+                       if h.get("WARC-Type") == "response"
+                       and (t or "").startswith(base + "?token=")]
                 if not hits:
                     return False, "no file.download response record"
                 h, p = hits[0]
@@ -218,6 +232,8 @@ def main(argv=None):
             need = {(x, y) for x in plan["xs"] for y in plan["ys"]}
             found = {}
             for t, h, p in all_recs:
+                if h.get("WARC-Type") != "response":
+                    continue
                 m = CROP_RE.search(t or "")
                 if not m or not (t or "").startswith(base + "/v1/crop/"):
                     continue
@@ -311,20 +327,29 @@ def main(argv=None):
         with open(out, "wb") as fh:
             fh.write(p)          # body only: the HTTP head is NOT written out
         digest = warcutil.sha1_digest(p)
+        rtype = h.get("WARC-Type")
         # warcinfo has no "payload" concept distinct from its block (it's not
-        # HTTP-framed), so warcio gives it a WARC-Block-Digest only -- check
-        # against that instead of a WARC-Payload-Digest that doesn't exist.
-        expected = (h.get("WARC-Block-Digest") if h.get("WARC-Type") == "warcinfo"
-                   else h.get("WARC-Payload-Digest"))
-        good = digest == expected
+        # HTTP-framed), so it gets a WARC-Block-Digest only -- check against
+        # that instead of a WARC-Payload-Digest that doesn't exist. `request`
+        # records carry neither a payload nor a response body to verify (the
+        # real wget-at convention too, confirmed against a real capture) --
+        # there is nothing to compare against, not a failure, so they are
+        # reported as such rather than flagged a false MISMATCH.
+        if rtype == "request":
+            good = True
+            status = "no digest to check (request record)"
+        else:
+            expected = (h.get("WARC-Block-Digest") if rtype == "warcinfo"
+                       else h.get("WARC-Payload-Digest"))
+            good = digest == expected
+            status = "OK" if good else "MISMATCH!"
         ok = good
         if hhead:
             # block digest must cover head+body
             bd = warcutil.sha1_digest(hhead + p)
             ok = ok and bd == h.get("WARC-Block-Digest")
         print("extracted %s  (%d bytes, payload-digest %s%s)"
-              % (out, len(p), "OK" if good else "MISMATCH!",
-                 "" if not hhead else ", framing verified"))
+              % (out, len(p), status, "" if not hhead else ", framing verified"))
         n += ok
     if picked and n != len(picked):
         print("WARNING: %d/%d records failed digest verification"

@@ -383,8 +383,20 @@ def test_warcextract():
                 body = tile(x, y)
                 head = (b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n"
                         b"Content-Length: %d\r\n\r\n" % len(body))
+                # ip=/request_line= -- a REAL capture (dacore.http_get())
+                # always supplies these, which emits a paired `request`
+                # record sharing the SAME WARC-Target-URI as this response
+                # (WARC-Concurrent-To). Omitting them here would hide the
+                # exact bug a live end-to-end run against the real WixMP CDN
+                # found: warcextract's crop-window matching didn't filter by
+                # WARC-Type, so that paired request's raw-header-text payload
+                # got treated as a second, differing copy of this window's
+                # image bytes. Keep this realistic so that regression can't
+                # silently come back.
                 w.write_record("response", crop_url(TW, TH, x, y), body,
-                               "image/png", http_head=head)
+                               "image/png", http_head=head, ip="127.0.0.1",
+                               request_line="GET /crop HTTP/1.1",
+                               request_headers=[("Host", "images-wixmp.wixmp.com")])
                 heads[(x, y)] = head
         # Exercise generic `resource`-record extraction (still used for sidecars
         # like comments.json/journal.json/profile.json) with a derived image as
@@ -401,7 +413,8 @@ def test_warcextract():
         w.close()
 
         recs = list(warcextract.iter_records(path))
-        assert len(recs) == 11, (ext, len(recs))   # warcinfo + 9 windows + 1
+        # warcinfo + 9 (response, request) window pairs + 1 resource
+        assert len(recs) == 1 + 9 * 2 + 1, (ext, len(recs))
         for idx, h, payload, hhead in recs:
             if h["WARC-Type"] == "response":
                 assert not payload.startswith(b"HTTP/"), (ext, "head not stripped")
@@ -414,19 +427,29 @@ def test_warcextract():
             else:
                 assert hhead == b"", ext
 
-        # extraction writes bodies only, and every digest check passes
+        # extraction writes bodies only, and every digest check passes --
+        # including the paired `request` records, which must be reported as
+        # "no digest to check" rather than a false MISMATCH (they carry no
+        # WARC-Payload-Digest by design, same as a real wget-at WARC).
         out = os.path.join(tmp, "out-" + ext)
-        rc = warcextract.main([path, "--all", "--out-dir", out])
+        import contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = warcextract.main([path, "--all", "--out-dir", out])
         assert rc == 0, rc
+        assert "MISMATCH" not in buf.getvalue(), buf.getvalue()
+        assert "no digest to check (request record)" in buf.getvalue()
         files = sorted(os.listdir(out))
-        assert len(files) == 11, files
+        assert len(files) == 1 + 9 * 2 + 1, files
         for f in files:
             assert not open(os.path.join(out, f), "rb").read().startswith(b"HTTP/")
         assert any(f.endswith("_assembled.png") for f in files), files
         assert any(f.startswith("001-crop_") for f in files), files
         assert not any(f.endswith(".json.json") for f in files), files
 
-        # rebuild from the WARC alone must reproduce the archived canvas
+        # rebuild from the WARC alone must reproduce the archived canvas --
+        # and must not be corrupted by the paired `request` records sharing
+        # each window's WARC-Target-URI.
         rb = os.path.join(tmp, "rb-" + ext + ".png")
         assert warcextract.main([path, "--rebuild", rb]) == 0
         got = np.asarray(Image.open(rb).convert("RGB"), dtype=np.int16)
