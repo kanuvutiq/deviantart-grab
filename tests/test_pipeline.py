@@ -277,7 +277,14 @@ def test_archive_item():
         promoted = [f for f in os.listdir(tmp) if f.endswith(".warc.gz")]
         assert promoted, os.listdir(tmp)
         assert os.path.exists(item["upload_warc_path"])
-        assert not os.path.exists(os.path.join(tmp, base + "_data.txt"))
+        # _data.txt must be promoted alongside the WARC, not deleted with the
+        # rest of item_dir: the real ArchiveTeam convention (confirmed
+        # directly from pastebin-grab/reddit-grab/egloos-grab/github-grab/
+        # recroom-grab's own live source) uploads the WARC AND its _data.txt
+        # stats sidecar together as two files in one RsyncUpload; the
+        # single-file restriction in seesaw only applies to the CurlUpload
+        # fallback none of those real projects (or this one) actually use.
+        assert os.path.exists(item["upload_data_txt_path"])
         assert not os.path.exists(item["item_dir"])
 
         # a page with nothing archivable marks bad-items for tracker retry cleanly
@@ -636,7 +643,13 @@ def test_at_compliance_extras():
         if isinstance((t.task if isinstance(t, LimitConcurrent) else t), _TrackerTask)
         and "files" in (t.task if isinstance(t, LimitConcurrent) else t).kwargs
     ]
-    assert len(upload_tasks) == 1 and len(upload_tasks[0].kwargs["files"]) == 1
+    # Two files (the WARC + its _data.txt stats sidecar) in ONE upload task,
+    # not one file each or a single-file-only upload: confirmed directly from
+    # pastebin-grab/reddit-grab/egloos-grab/github-grab/recroom-grab's own
+    # real, live `files=[...warc.zst, ..._data.txt]` RsyncUpload -- the
+    # single-file restriction in seesaw only applies to the CurlUpload
+    # fallback none of those real projects (or this one) actually use.
+    assert len(upload_tasks) == 1 and len(upload_tasks[0].kwargs["files"]) == 2
     tmp = tempfile.mkdtemp()
     try:
         warc_path = os.path.join(tmp, "ok.warc.gz")
