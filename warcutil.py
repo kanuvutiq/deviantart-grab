@@ -377,6 +377,7 @@ class WarcWriter:
             extra.append(("WARC-Concurrent-To", req_id))
 
         if http_head:
+            http_head = _sanitize_http_head(http_head)
             body = http_head + payload
             content_type = "application/http;msgtype=response"
             payload_digest = sha1_digest(payload)
@@ -432,6 +433,195 @@ class WarcWriter:
 
     def close(self):
         self._fh.close()
+
+
+def _sanitize_http_head(http_head):
+    """Strip Transfer-Encoding header lines when storing an already-dechunked
+    HTTP body in a WARC response record, so CheckIntegrity and WARC readers do
+    not treat the unchunked payload as chunked framing."""
+    if not http_head:
+        return http_head
+    sep = b"\r\n\r\n"
+    head_part = http_head.split(sep, 1)[0]
+    lines = head_part.split(b"\r\n")
+    if not lines:
+        return http_head
+    kept = [lines[0]]
+    for line in lines[1:]:
+        if line.lower().startswith(b"transfer-encoding:"):
+            continue
+        kept.append(line)
+    return b"\r\n".join(kept) + sep
+
+
+def verify_warc_integrity(path, zstd_dict=None, log=print):
+    """Streaming WARC/1.0 integrity check modeled on ArchiveTeam's CheckIntegrity.
+
+    Verifies every record's WARC headers, Content-Length, WARC-Block-Digest,
+    WARC-Payload-Digest (including chunked payloads if Transfer-Encoding:
+    chunked is genuinely present), revisit targets, and record separators for
+    both .warc.gz and .warc.zst containers.
+    """
+    if path.endswith(".zst"):
+        import zstandard
+        dict_data = zstandard.ZstdCompressionDict(zstd_dict) if zstd_dict else None
+        dctx = zstandard.ZstdDecompressor(dict_data=dict_data)
+        raw_fh = open(path, "rb")
+        f = dctx.stream_reader(raw_fh)
+    else:
+        import gzip
+        raw_fh = None
+        f = gzip.open(path, "rb")
+
+    def _read_exact(n):
+        chunks = []
+        rem = n
+        while rem > 0:
+            chunk = f.read(rem)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            rem -= len(chunk)
+        return b"".join(chunks)
+
+    def _readline():
+        buf = bytearray()
+        while True:
+            b1 = f.read(1)
+            if not b1:
+                break
+            buf.extend(b1)
+            if b1 == b"\n":
+                break
+        return bytes(buf)
+
+    seen_digests = set()
+    records = 0
+    chunksize = 1024 ** 2
+    try:
+        d = _readline()
+        if not d:
+            raise Exception("WARC is empty -- no records found")
+        while True:
+            while b"\r\n\r\n" not in d:
+                chunk = _readline()
+                if not chunk:
+                    raise Exception("Incomplete WARC headers.")
+                d += chunk
+            warc_headers_raw = d.split(b"\r\n\r\n", 1)[0]
+            warc_headers = {}
+            for header in warc_headers_raw.split(b"\r\n"):
+                if b": " not in header:
+                    continue
+                k, v = header.split(b": ", 1)
+                warc_headers[k.decode("utf-8", "replace")] = v
+            if "WARC-Type" not in warc_headers or "WARC-Record-ID" not in warc_headers:
+                raise Exception("Missing required WARC headers.")
+            if log:
+                log("Checking %s %s." % (
+                    warc_headers["WARC-Type"].decode("utf-8", "replace"),
+                    warc_headers["WARC-Record-ID"].decode("utf-8", "replace"),
+                ))
+            records += 1
+            block_digest = hashlib.sha1()
+            has_payload = (
+                "WARC-Payload-Digest" in warc_headers
+                and warc_headers["WARC-Type"] != b"revisit"
+            )
+            if warc_headers["WARC-Type"] == b"revisit":
+                if warc_headers.get("WARC-Payload-Digest") not in seen_digests:
+                    raise Exception("Revisit digest not seen earlier in WARC.")
+            payload_digest = None
+            is_http_response = (
+                warc_headers["WARC-Type"] == b"response"
+                and warc_headers.get("Content-Type", b"").startswith(b"application/http")
+            )
+            data = b""
+            chunked = False
+            length = None
+            content_length = int(warc_headers["Content-Length"])
+            remaining = content_length
+            while remaining > 0:
+                piece = _read_exact(min(chunksize, remaining))
+                if len(piece) != min(chunksize, remaining):
+                    raise Exception("Incomplete WARC record.")
+                remaining -= len(piece)
+                if has_payload:
+                    if is_http_response:
+                        if payload_digest is None:
+                            data += piece
+                            if b"\r\n\r\n" in data:
+                                http_headers_raw, data = data.split(b"\r\n\r\n", 1)
+                                payload_digest = hashlib.sha1()
+                                if b"transfer-encoding: chunked" in http_headers_raw.lower():
+                                    chunked = True
+                                if not chunked:
+                                    payload_digest.update(data)
+                                    data = b""
+                        elif chunked:
+                            data += piece
+                        else:
+                            payload_digest.update(piece)
+                        if chunked:
+                            while length != -1:
+                                if length is None:
+                                    if b"\r\n" not in data:
+                                        break
+                                    line, data = data.split(b"\r\n", 1)
+                                    length = int(line.split(b";", 1)[0], 16)
+                                    if length < 0:
+                                        raise Exception("Invalid chunked payload.")
+                                    if length == 0:
+                                        length = -1
+                                        break
+                                if length > 0:
+                                    chunk = data[:length]
+                                    payload_digest.update(chunk)
+                                    length -= len(chunk)
+                                    data = data[len(chunk):]
+                                    if length > 0:
+                                        break
+                                if len(data) < 2:
+                                    break
+                                if data[:2] != b"\r\n":
+                                    raise Exception("Invalid chunked payload.")
+                                data = data[2:]
+                                length = None
+                            if length == -1:
+                                data = b""
+                    else:
+                        if payload_digest is None:
+                            payload_digest = hashlib.sha1()
+                        payload_digest.update(piece)
+                block_digest.update(piece)
+
+            if content_length == 0 and has_payload and payload_digest is None:
+                payload_digest = hashlib.sha1()
+
+            block_b32 = b"sha1:" + base64.b32encode(block_digest.digest())
+            if block_b32 != warc_headers["WARC-Block-Digest"]:
+                raise Exception("Block digests do not match. Got %s, expected %s."
+                                % (block_b32, warc_headers["WARC-Block-Digest"]))
+            if chunked and length != -1:
+                raise Exception("Incomplete chunked payload.")
+            if has_payload:
+                if payload_digest is None:
+                    raise Exception("Missing HTTP header/body separator in response record.")
+                payload_b32 = b"sha1:" + base64.b32encode(payload_digest.digest())
+                if payload_b32 != warc_headers["WARC-Payload-Digest"]:
+                    raise Exception("Payload digests do not match. Got %s, expected %s."
+                                    % (payload_b32, warc_headers["WARC-Payload-Digest"]))
+                seen_digests.add(payload_b32)
+            if _read_exact(4) != b"\r\n\r\n":
+                raise Exception("Invalid WARC separator.")
+            d = _readline()
+            if not d:
+                break
+    finally:
+        f.close()
+        if raw_fh is not None:
+            raw_fh.close()
+    return records
 
 
 def read_records(path, zstd_dict=None):

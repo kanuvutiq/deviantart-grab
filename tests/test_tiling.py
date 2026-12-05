@@ -41,7 +41,13 @@ def stitch(meta, tw, th):
     return canvas, n
 
 
-def main():
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if "--live" not in argv:
+        assert dacore._offsets(1000, 400) == [0, 400, 600]
+        assert dacore._offsets(400, 400) == [0]
+        print("test_tiling: offline _offsets checks passed (pass --live for WixMP CDN run)")
+        return 0
     urls = [l.strip() for l in open(FIXTURES, encoding="utf-8")
             if l.strip() and not l.startswith("#")]
     ok = True
