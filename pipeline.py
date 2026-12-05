@@ -550,7 +550,7 @@ class ArchiveItem(ExternalProcess):
         ExternalProcess.__init__(
             self,
             name="ArchiveItem",
-            args=[sys.executable, os.path.abspath(__file__), "--worker"],
+            args=[sys.executable, os.path.join(HERE, "pipeline.py"), "--worker"],
             max_tries=1,
             accept_on_exit_code=[0],
             env=dict(os.environ, PYTHONIOENCODING="utf-8"),
